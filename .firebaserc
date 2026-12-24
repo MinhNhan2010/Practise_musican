@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "acoustic-replica-rf6vf",
+    "production": "acoustic-replica-rf6vf"
+  }
+}

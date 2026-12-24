@@ -1,0 +1,347 @@
+{
+  "entities": {
+    "Song": {
+      "title": "Song",
+      "description": "Analyzed guitar song with key, tempo, capo recommendation, strumming styles, chord summaries, beat-aligned grids, and progressive exercises.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Song display title",
+          "maxLength": 200
+        },
+        "artist": {
+          "type": "string",
+          "description": "Song artist or creator",
+          "maxLength": 120
+        },
+        "sourceType": {
+          "type": "string",
+          "description": "Origin of analysis: youtube, upload, or catalog",
+          "pattern": "^(youtube|upload|catalog)$"
+        },
+        "youtubeId": {
+          "type": "string",
+          "description": "Optional YouTube video identifier",
+          "maxLength": 32
+        },
+        "youtubeUrl": {
+          "type": "string",
+          "description": "Optional YouTube watch URL",
+          "maxLength": 300
+        },
+        "key": {
+          "type": "string",
+          "description": "Musical key signature (e.g. Am, C, G, F#m)",
+          "maxLength": 12
+        },
+        "bpm": {
+          "type": "number",
+          "description": "Estimated tempo in beats per minute"
+        },
+        "beatsPerBar": {
+          "type": "number",
+          "description": "Time signature numerator (3, 4, or 6)"
+        },
+        "totalBars": {
+          "type": "number",
+          "description": "Total number of bars in the song"
+        },
+        "durationSec": {
+          "type": "number",
+          "description": "Song duration in seconds"
+        },
+        "capoText": {
+          "type": "string",
+          "description": "Capo recommendation in Vietnamese",
+          "maxLength": 80
+        },
+        "mainLoopStart": {
+          "type": "number",
+          "description": "1-based start bar of main repeating progression"
+        },
+        "mainLoopEnd": {
+          "type": "number",
+          "description": "1-based end bar of main repeating progression"
+        },
+        "recommendedStylesJson": {
+          "type": "string",
+          "description": "JSON array of ranked strumming style recommendations",
+          "maxLength": 4000
+        },
+        "chordsSummaryJson": {
+          "type": "string",
+          "description": "JSON array of chord degree and percentage summaries",
+          "maxLength": 4000
+        },
+        "beatsSimpleJson": {
+          "type": "string",
+          "description": "JSON 2D array of simplified chords per bar and beat",
+          "maxLength": 20000
+        },
+        "beatsFullJson": {
+          "type": "string",
+          "description": "JSON 2D array of detailed chords per bar and beat",
+          "maxLength": 20000
+        },
+        "exercisesJson": {
+          "type": "string",
+          "description": "JSON array of progressive practice drills",
+          "maxLength": 4000
+        },
+        "analyzedAt": {
+          "type": "string",
+          "description": "Display timestamp string when analysis ran",
+          "maxLength": 40
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the song is visible in the shared catalog"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Creator user UID or system for seeded songs",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "title",
+        "artist",
+        "sourceType",
+        "key",
+        "bpm",
+        "beatsPerBar",
+        "totalBars",
+        "durationSec",
+        "capoText",
+        "mainLoopStart",
+        "mainLoopEnd",
+        "recommendedStylesJson",
+        "chordsSummaryJson",
+        "beatsSimpleJson",
+        "beatsFullJson",
+        "exercisesJson",
+        "isPublic",
+        "ownerId",
+        "createdAt"
+      ]
+    },
+    "ChordVersion": {
+      "title": "ChordVersion",
+      "description": "User-edited custom chord sheet version for a song.",
+      "type": "object",
+      "properties": {
+        "songId": {
+          "type": "string",
+          "description": "Associated song document ID",
+          "maxLength": 128
+        },
+        "songTitle": {
+          "type": "string",
+          "description": "Display title of the song",
+          "maxLength": 200
+        },
+        "versionName": {
+          "type": "string",
+          "description": "User label for this chord revision",
+          "maxLength": 100
+        },
+        "beatsSimpleJson": {
+          "type": "string",
+          "description": "JSON 2D array of edited simple chords",
+          "maxLength": 20000
+        },
+        "beatsFullJson": {
+          "type": "string",
+          "description": "JSON 2D array of edited detailed chords",
+          "maxLength": 20000
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO last update timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "songId",
+        "songTitle",
+        "versionName",
+        "beatsSimpleJson",
+        "beatsFullJson",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PracticeSession": {
+      "title": "PracticeSession",
+      "description": "Recorded guitar practice drill or full song accompaniment check result.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "description": "Session mode: drill or song_check",
+          "pattern": "^(drill|song_check)$"
+        },
+        "songId": {
+          "type": "string",
+          "description": "Optional associated song ID",
+          "maxLength": 128
+        },
+        "songTitle": {
+          "type": "string",
+          "description": "Display title of song or drill",
+          "maxLength": 200
+        },
+        "styleId": {
+          "type": "string",
+          "description": "Strumming style identifier",
+          "maxLength": 64
+        },
+        "styleName": {
+          "type": "string",
+          "description": "Vietnamese name of strumming style",
+          "maxLength": 100
+        },
+        "bpm": {
+          "type": "number",
+          "description": "Practiced tempo in BPM"
+        },
+        "bars": {
+          "type": "number",
+          "description": "Number of bars practiced"
+        },
+        "chordProgression": {
+          "type": "string",
+          "description": "Chord progression practiced",
+          "maxLength": 400
+        },
+        "rhythmScore": {
+          "type": "number",
+          "description": "Rhythm timing score from 0 to 100"
+        },
+        "chordScore": {
+          "type": "number",
+          "description": "Chord accuracy score from 0 to 100"
+        },
+        "overallScore": {
+          "type": "number",
+          "description": "Combined score from 0 to 100"
+        },
+        "avgOffsetMs": {
+          "type": "number",
+          "description": "Average strum timing offset in milliseconds"
+        },
+        "feedback": {
+          "type": "string",
+          "description": "Vietnamese coaching summary feedback",
+          "maxLength": 500
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "mode",
+        "songTitle",
+        "styleId",
+        "styleName",
+        "bpm",
+        "bars",
+        "chordProgression",
+        "rhythmScore",
+        "chordScore",
+        "overallScore",
+        "avgOffsetMs",
+        "feedback",
+        "ownerId",
+        "createdAt"
+      ]
+    },
+    "BarReport": {
+      "title": "BarReport",
+      "description": "User report flagging bars where detected chords sound inaccurate.",
+      "type": "object",
+      "properties": {
+        "songId": {
+          "type": "string",
+          "description": "Associated song document ID",
+          "maxLength": 128
+        },
+        "songTitle": {
+          "type": "string",
+          "description": "Song display title",
+          "maxLength": 200
+        },
+        "barNumbers": {
+          "type": "string",
+          "description": "Comma-separated 1-based bar numbers reported",
+          "maxLength": 500
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional user comment on chord mismatch",
+          "maxLength": 400
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "songId",
+        "songTitle",
+        "barNumbers",
+        "note",
+        "ownerId",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/songs/{songId}": {
+      "schema": "Song",
+      "description": "Curated and user-analyzed guitar song catalog"
+    },
+    "/chordVersions/{versionId}": {
+      "schema": "ChordVersion",
+      "description": "User-saved custom chord grid versions"
+    },
+    "/practiceSessions/{sessionId}": {
+      "schema": "PracticeSession",
+      "description": "Saved rhythm practice drills and accompaniment checks"
+    },
+    "/barReports/{reportId}": {
+      "schema": "BarReport",
+      "description": "User reports of inaccurate chord bars"
+    }
+  }
+}
