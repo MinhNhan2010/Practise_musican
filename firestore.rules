@@ -34,6 +34,9 @@ rules_version = '2';
 //     required: songId (string, 1..128, valid accessible song ID), songTitle (string, 1..200),
 //               barNumbers (string, 1..500, '^[1-9][0-9]{0,2}(, [1-9][0-9]{0,2})*$'), note (string, <= 400),
 //               ownerId (string, 1..128, immutable), createdAt (canonical 24-char UTC ISO-8601 string, immutable)
+// - /favoriteSongs/{favId}:
+//     required: songId (string, 1..128, valid accessible song ID), songTitle (string, 1..200),
+//               ownerId (string, 1..128, immutable), createdAt (canonical 24-char UTC ISO-8601 string, immutable)
 //
 // Access Matrix:
 // - /songs/{songId}:
@@ -44,18 +47,23 @@ rules_version = '2';
 //     delete:   authenticated owner
 // - /chordVersions/{versionId}:
 //     get/list: authenticated owner (ownerId == request.auth.uid)
-//     create:   authenticated user (ownerId == request.auth.uid, canAccessSong(songId))
+//     create:   authenticated user (isValidDocId(versionId), ownerId == request.auth.uid, canAccessSong(songId))
 //     update:   authenticated owner (immutable: ownerId, songId, songTitle, createdAt; updatedAt >= resource.data.updatedAt)
 //     delete:   authenticated owner
 // - /practiceSessions/{sessionId}:
 //     get/list: authenticated owner (ownerId == request.auth.uid)
-//     create:   authenticated user (ownerId == request.auth.uid, absent/empty or canAccessSong(songId))
+//     create:   authenticated user (isValidDocId(sessionId), ownerId == request.auth.uid, absent/empty or canAccessSong(songId))
 //     update:   denied (immutable practice history)
 //     delete:   authenticated owner
 // - /barReports/{reportId}:
 //     get/list: authenticated owner (ownerId == request.auth.uid)
-//     create:   authenticated user (ownerId == request.auth.uid, canAccessSong(songId))
+//     create:   authenticated user (isValidDocId(reportId), ownerId == request.auth.uid, canAccessSong(songId))
 //     update:   denied (immutable error report)
+//     delete:   authenticated owner
+// - /favoriteSongs/{favId}:
+//     get/list: authenticated owner (ownerId == request.auth.uid)
+//     create:   authenticated user (isValidDocId(favId), ownerId == request.auth.uid, canAccessSong(songId))
+//     update:   denied (immutable bookmark; toggle via create/delete)
 //     delete:   authenticated owner
 // - /{document=**}: denied
 
@@ -230,6 +238,18 @@ service cloud.firestore {
         && isValidIsoTimestamp(data.createdAt);
     }
 
+    function isValidFavoriteSong(data) {
+      return hasRequiredAndOnlyFields(
+          data,
+          ['songId', 'songTitle', 'ownerId', 'createdAt'],
+          ['songId', 'songTitle', 'ownerId', 'createdAt']
+        )
+        && isValidDocId(data.songId)
+        && isValidString(data.songTitle, 1, 200)
+        && isValidString(data.ownerId, 1, 128)
+        && isValidIsoTimestamp(data.createdAt);
+    }
+
     match /songs/{songId} {
       allow get: if isAuthenticated()
         && ((resource == null && hasOwnSongIdPrefix(songId))
@@ -257,8 +277,10 @@ service cloud.firestore {
         && resource != null
         && resource.data.get('ownerId', '') == request.auth.uid;
       allow list: if isAuthenticated()
+        && 'ownerId' in resource.data
         && resource.data.ownerId == request.auth.uid;
       allow create: if isAuthenticated()
+        && isValidDocId(versionId)
         && isValidChordVersion(request.resource.data)
         && request.resource.data.ownerId == request.auth.uid
         && canAccessSong(request.resource.data.songId);
@@ -267,7 +289,7 @@ service cloud.firestore {
         && resource.data.get('ownerId', '') == request.auth.uid
         && areImmutableFieldsUnchanged(['ownerId', 'songId', 'songTitle', 'createdAt'])
         && isValidChordVersion(request.resource.data)
-        && request.resource.data.updatedAt >= resource.data.updatedAt;
+        && request.resource.data.updatedAt >= resource.data.get('updatedAt', '');
       allow delete: if isAuthenticated()
         && resource != null
         && resource.data.get('ownerId', '') == request.auth.uid;
@@ -278,8 +300,10 @@ service cloud.firestore {
         && resource != null
         && resource.data.get('ownerId', '') == request.auth.uid;
       allow list: if isAuthenticated()
+        && 'ownerId' in resource.data
         && resource.data.ownerId == request.auth.uid;
       allow create: if isAuthenticated()
+        && isValidDocId(sessionId)
         && isValidPracticeSession(request.resource.data)
         && request.resource.data.ownerId == request.auth.uid
         && (!('songId' in request.resource.data)
@@ -296,9 +320,29 @@ service cloud.firestore {
         && resource != null
         && resource.data.get('ownerId', '') == request.auth.uid;
       allow list: if isAuthenticated()
+        && 'ownerId' in resource.data
         && resource.data.ownerId == request.auth.uid;
       allow create: if isAuthenticated()
+        && isValidDocId(reportId)
         && isValidBarReport(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && canAccessSong(request.resource.data.songId);
+      allow update: if false;
+      allow delete: if isAuthenticated()
+        && resource != null
+        && resource.data.get('ownerId', '') == request.auth.uid;
+    }
+
+    match /favoriteSongs/{favId} {
+      allow get: if isAuthenticated()
+        && resource != null
+        && resource.data.get('ownerId', '') == request.auth.uid;
+      allow list: if isAuthenticated()
+        && 'ownerId' in resource.data
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && isValidDocId(favId)
+        && isValidFavoriteSong(request.resource.data)
         && request.resource.data.ownerId == request.auth.uid
         && canAccessSong(request.resource.data.songId);
       allow update: if false;

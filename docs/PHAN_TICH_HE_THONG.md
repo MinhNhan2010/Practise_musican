@@ -116,3 +116,30 @@ Practise_musican/
 │       └── LoginPage.tsx         # /dang-nhap
 └── package.json
 ```
+
+---
+
+## 6. Phân Tích Tính Năng Tích Hợp Từ `tabs.vn` & `Songsterr` (Âm Thanh Gốc + Tab Đa Nhạc Cụ)
+
+### 6.1. Nguyên nhân âm thanh cũ chưa giống bản gốc
+Trước đây trang `/bai-hat#uzOE3c12w0U` phát âm thanh tổng hợp 22 kHz kèm nốt dẫn sóng sine (`addVocalTone`) và quạt hợp âm chung chung thay vì **bản thu âm gốc** của nghệ sĩ hoặc **tab fingerstyle từng nốt**.
+
+### 6.2. Các chức năng phân tích được từ `tabs.vn` (`sunflower-tab-sBKAAOt1/2/3`, `sunflower-chord-sKSJFE`)
+- **Trình phát SVG Tablature tương tác (`#boxTabs`)**:
+  - Vẽ dòng kẻ 6 dây (`e B G D A E` cho *Guitar sắt / nilon*) hoặc 4 dây (`A E C G` cho *Ukulele tenor*).
+  - Ký hiệu nốt, số ô nhịp, vạch lặp (`|:` / `:|`), cung nối (`tie` / `hammer-on` / `pull-off`), luyến trượt (`slide /`) và bồi âm tự nhiên (`<12>`).
+  - Con trỏ chạy (`#Cursor`) đồng bộ nhịp, chạm trực tiếp vào từng nốt để nghe thử & tua ngay tới vị trí đó.
+- **Chuyển đổi đa nhạc cụ (`#btnTypeDan`)**:
+  - `Guitar (steel)` (`sBKAAOt1`), `Guitar (nylon)` (`sBKAAOt2`), `Ukulele (tenor)` (`sBKAAOt3` — tự động chuyển soạn từ 6 dây sang 4 dây).
+- **Thanh tốc độ nhanh `30% → 130%` (`#groupSpeed`)**: bước nhảy 10%, đổi tốc độ mượt trực tiếp trong lúc phát.
+- **Khung lặp đoạn A–B màu xanh lá (`#group_repeat`)**: dấu `<` bắt đầu và `>` kết thúc, kéo quét chọn trực tiếp trên các ô nhịp.
+- **Đếm vào nhịp (`Count in on/off`)**: đếm đủ 1 ô trước khi bắt đầu phát để người tập kịp đặt tay lên đàn.
+- **Chế độ Bản hợp âm & Đổi tông (`sunflower-chord-sKSJFE`)**: xem gọn tiến trình hợp âm, đổi tông `♭ / ♯` nửa cung, bật tự cuộn (`Auto-scroll`), nhấn vào hợp âm mở sơ đồ thế tay SVG.
+- **Chuẩn dây đàn (`#btnRetune`)**: nâng cấp thành hộp thoại **Âm chuẩn từng dây (440 Hz)** + **Micro dò cao độ tự động** (hiển thị Hz và kim lệch cents `-50..+50`).
+- **Yêu thích (`#btnFavorites`)**: lưu bài hát yêu thích (`★ Yêu thích`) theo tài khoản người dùng vào `favoriteSongs`.
+- *(Lưu ý kỹ thuật khi khảo sát: `songsterr.com/a/wsa/paddy-sun-sunflower-tab-s81414` chặn truy cập tự động bằng xác minh reCAPTCHA; `tabs.vn` không nhúng âm thanh gốc YouTube nên hệ thống này kết hợp cả **Original Audio Sync từ YouTube** lẫn **Tab đa nhạc cụ 44.1 kHz**.)*
+
+### 6.3. Cách hoạt động trong `Practise_musican`
+- **Nguồn âm `Bản gốc (YouTube)` (`src/components/YouTubeSyncPlayer.tsx`)**: nhúng trực tiếp bản thu chính thức trên YouTube (đã xác minh HTTP 200 oEmbed cho toàn bộ 12 bài hát mẫu, gồm `uzOE3c12w0U` của Paddy Sun), kèm nút **Đồng bộ ô 1 (`−0.2s / +0.2s` / Đặt ô 1 tại vị trí đang phát)** và tự gợi ý chuyển sang `Tiếng đàn Tab` nếu video không cho phép nhúng.
+- **Nguồn âm `Tiếng đàn Tab` (`src/lib/audioSynth.ts` + `src/lib/tabData.ts`)**: bộ tổng hợp **44.1 kHz Extended Karplus-Strong** có cộng hưởng thùng đàn riêng cho *Guitar sắt*, *Guitar nilon* và *Ukulele 4 dây*, tái hiện bồi âm 12th-fret tự nhiên, chạy theo bộ lập lịch thời gian thực `TabPlaybackScheduler` (đổi tốc độ `30%–130%` tức thì mà không phải tạo lại file WAV).
+- **Cần đàn trực quan (`src/components/LiveFretboard.tsx`)**: hiển thị 15 ngăn đàn làm sáng trực tiếp các nốt đang phát theo thời gian thực.

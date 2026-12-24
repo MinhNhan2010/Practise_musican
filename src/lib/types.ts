@@ -93,6 +93,38 @@ export interface BarReport {
   createdAt: string;
 }
 
+export interface FavoriteSong {
+  id: string;
+  songId: string;
+  songTitle: string;
+  ownerId: string;
+  createdAt: string;
+}
+
+export type TabInstrument = 'steel' | 'nylon' | 'ukulele';
+
+export type TabArticulation = 'normal' | 'tie' | 'hammer' | 'pull' | 'slide' | 'harmonic';
+
+export interface TabNote {
+  /** Beat offset within the measure (0 .. beatsPerBar) */
+  beatOffset: number;
+  /** Note sustain duration in beats */
+  durationBeats: number;
+  /** String index: 0 = highest string (e for guitar, A for ukulele) */
+  string: number;
+  fret: number;
+  articulation?: TabArticulation;
+  slideToFret?: number;
+}
+
+export interface TabMeasure {
+  number: number;
+  chord: string;
+  repeatStart?: boolean;
+  repeatEnd?: boolean;
+  notes: TabNote[];
+}
+
 export interface BarGrade {
   bar: number;
   expectedChord: string;

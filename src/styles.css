@@ -1016,3 +1016,227 @@ a {
     grid-template-columns: 1fr;
   }
 }
+
+/* YouTube Original Audio Sync Card */
+.yt-sync-card {
+  background: #ffffff;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+  box-shadow: var(--shadow);
+}
+
+.yt-frame-box {
+  width: 240px;
+  height: 135px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #1c1c1a;
+  flex-shrink: 0;
+  transition: width 0.2s ease, height 0.2s ease;
+}
+
+.yt-frame-box.expanded {
+  width: min(100%, 480px);
+  height: 270px;
+}
+
+.yt-sync-meta {
+  flex: 1 1 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.yt-offset-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* tabs.vn Quick Speed Strip (30%-130%) */
+.speed-strip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.speed-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.speed-pill {
+  border: 1px solid var(--line-strong);
+  background: #faf8f5;
+  color: var(--ink-muted);
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.speed-pill:hover {
+  border-color: var(--teal);
+  color: var(--ink);
+}
+
+.speed-pill.active {
+  background: var(--teal);
+  border-color: var(--teal);
+  color: #ffffff;
+}
+
+.btn-amber-active {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: #92400e;
+}
+
+/* Interactive SVG Tablature */
+.tab-scroll-wrap {
+  max-height: 540px;
+  overflow-y: auto;
+  overflow-x: auto;
+  padding-right: 4px;
+}
+
+.tab-row-box {
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 6px 8px;
+  margin-bottom: 10px;
+}
+
+.tab-row-box.active-row {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 2px rgba(11, 132, 165, 0.14);
+}
+
+.tab-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  min-width: 720px;
+  user-select: none;
+}
+
+/* Live Interactive Fretboard */
+.fretboard-wrap {
+  overflow-x: auto;
+}
+
+/* Chord Sheet & Transpose View */
+.chord-sheet-box {
+  max-height: 460px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chord-sheet-line {
+  display: grid;
+  grid-template-columns: 52px 1fr;
+  gap: 10px;
+  align-items: center;
+}
+
+.chord-sheet-num {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+.chord-sheet-bars {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.chord-sheet-cell {
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  min-height: 40px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  cursor: pointer;
+}
+
+.chord-sheet-cell.active {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+}
+
+.chord-inline-btn {
+  border: none;
+  background: var(--teal-tint);
+  color: var(--teal-dark);
+  font-weight: 700;
+  font-size: 0.9rem;
+  padding: 2px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.chord-inline-btn:hover {
+  background: var(--teal);
+  color: #ffffff;
+}
+
+/* Tuner pitch meter */
+.tuner-meter {
+  position: relative;
+  height: 12px;
+  background: #e2ddd3;
+  border-radius: 999px;
+  margin: 12px 0 8px;
+  overflow: hidden;
+}
+
+.tuner-center {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--green);
+  transform: translateX(-50%);
+}
+
+.tuner-needle {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  width: 10px;
+  border-radius: 999px;
+  background: var(--teal-dark);
+  transform: translateX(-50%);
+  transition: left 80ms linear;
+}
+
+@media (max-width: 600px) {
+  .yt-frame-box {
+    width: 100%;
+    height: 185px;
+  }
+  .chord-sheet-bars {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

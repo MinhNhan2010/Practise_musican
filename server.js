@@ -35,16 +35,21 @@ async function ensureSeeded() {
   if (!seedPromise) {
     seedPromise = (async () => {
       try {
-        const ref = db.collection('songs').doc('uzOE3c12w0U');
-        const snap = await ref.get();
-        if (!snap.exists) {
-          const batch = db.batch();
-          for (const song of getSeedSongs()) {
-            const docRef = db.collection('songs').doc(song.id);
-            batch.set(docRef, serializeSongForFirestore(song, 'system', true), { merge: true });
+        const seeds = getSeedSongs();
+        const refs = seeds.map((s) => db.collection('songs').doc(s.id));
+        const snaps = await db.getAll(...refs);
+        const batch = db.batch();
+        let writes = 0;
+        for (let i = 0; i < seeds.length; i++) {
+          const snap = snaps[i];
+          if (!snap.exists || snap.data()?.ownerId === 'system') {
+            batch.set(refs[i], serializeSongForFirestore(seeds[i], 'system', true), { merge: true });
+            writes++;
           }
+        }
+        if (writes > 0) {
           await batch.commit();
-          console.log('Seeded initial Guitar Coach song catalog to Firestore.');
+          console.log(`Synced ${writes} system-seeded Guitar Coach songs with verified YouTube IDs.`);
         }
       } catch (err) {
         console.error('Seed warning:', err?.message || err);

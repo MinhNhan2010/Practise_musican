@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db, OperationType, handleFirestoreError } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
-import type { BarReport, ChordVersion, PracticeSession } from '../lib/types';
+import type { BarReport, ChordVersion, FavoriteSong, PracticeSession } from '../lib/types';
 
 interface ProgressPageProps {
   onNavigate: (path: string) => void;
@@ -13,12 +13,14 @@ export function ProgressPage({ onNavigate }: ProgressPageProps) {
   const [sessions, setSessions] = useState<PracticeSession[]>([]);
   const [versions, setVersions] = useState<ChordVersion[]>([]);
   const [reports, setReports] = useState<BarReport[]>([]);
+  const [favorites, setFavorites] = useState<FavoriteSong[]>([]);
 
   useEffect(() => {
     if (!user) {
       setSessions([]);
       setVersions([]);
       setReports([]);
+      setFavorites([]);
       return;
     }
 
@@ -58,10 +60,23 @@ export function ProgressPage({ onNavigate }: ProgressPageProps) {
       (err) => handleFirestoreError(err, OperationType.LIST, 'barReports')
     );
 
+    const qFav = query(collection(db, 'favoriteSongs'), where('ownerId', '==', user.uid));
+    const unsubFav = onSnapshot(
+      qFav,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<FavoriteSong, 'id'>) }))
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        setFavorites(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'favoriteSongs')
+    );
+
     return () => {
       unsubSess();
       unsubVer();
       unsubRep();
+      unsubFav();
     };
   }, [user]);
 
@@ -237,6 +252,31 @@ export function ProgressPage({ onNavigate }: ProgressPageProps) {
           )}
         </section>
       </div>
+
+      <section className="card" style={{ marginTop: 18 }}>
+        <h2 className="section-label">BÀI HÁT YÊU THÍCH ({favorites.length})</h2>
+        {favorites.length === 0 ? (
+          <p className="helper-text" style={{ marginBottom: 0 }}>
+            Chưa có bài yêu thích nào. Nhấn nút ★ Yêu thích khi mở bất kỳ bài hát nào để lưu lại.
+          </p>
+        ) : (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+            {favorites.map((fav) => (
+              <a
+                key={fav.id}
+                href={`/bai-hat#${fav.songId}`}
+                className="btn btn-sm"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigate(`/bai-hat#${fav.songId}`);
+                }}
+              >
+                ★ {fav.songTitle}
+              </a>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

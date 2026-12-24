@@ -324,6 +324,39 @@
         "ownerId",
         "createdAt"
       ]
+    },
+    "FavoriteSong": {
+      "title": "FavoriteSong",
+      "description": "User-bookmarked favorite song for quick access.",
+      "type": "object",
+      "properties": {
+        "songId": {
+          "type": "string",
+          "description": "Associated song document ID",
+          "maxLength": 128
+        },
+        "songTitle": {
+          "type": "string",
+          "description": "Display title of the favorited song",
+          "maxLength": 200
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "songId",
+        "songTitle",
+        "ownerId",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -342,6 +375,10 @@
     "/barReports/{reportId}": {
       "schema": "BarReport",
       "description": "User reports of inaccurate chord bars"
+    },
+    "/favoriteSongs/{favId}": {
+      "schema": "FavoriteSong",
+      "description": "User-favorited songs"
     }
   }
 }

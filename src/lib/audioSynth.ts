@@ -1,67 +1,448 @@
 import { getChordMidiNotes } from './musicTheory';
-import { getPatternById, type StrummingPattern } from './strummingPatterns';
-import type { Song } from './types';
+import {
+  INSTRUMENT_TUNING_MIDI,
+  tabNoteToMidi,
+} from './tabData';
+import type { StrummingPattern } from './strummingPatterns';
+import type { TabArticulation, TabInstrument, TabMeasure } from './types';
 
 function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
-/** Synthesizes a plucked acoustic guitar note into a mono Float32 buffer slice */
-function addPluck(
-  buf: Float32Array,
-  sampleRate: number,
-  startSample: number,
-  freq: number,
-  durationSec: number,
-  gain: number,
-  muted = false
-) {
-  const len = Math.floor(durationSec * sampleRate);
-  if (startSample >= buf.length || len <= 16) return;
-  const end = Math.min(buf.length, startSample + len);
-  const period = Math.max(8, Math.round(sampleRate / freq));
-  const ring = new Float32Array(period);
-  for (let i = 0; i < period; i++) {
-    ring[i] = (Math.random() * 2 - 1) * (muted ? 0.55 : 0.9);
+interface InstrumentVoiceProfile {
+  damp: number;
+  decayRate: number;
+  brightness: number;
+  bodyFreq1: number;
+  bodyFreq2: number;
+  bodyGain: number;
+  pickNoise: number;
+}
+
+const VOICE_PROFILES: Record<TabInstrument, InstrumentVoiceProfile> = {
+  steel: {
+    damp: 0.9962,
+    decayRate: 1.45,
+    brightness: 0.88,
+    bodyFreq1: 112,
+    bodyFreq2: 224,
+    bodyGain: 0.18,
+    pickNoise: 0.9,
+  },
+  nylon: {
+    damp: 0.9935,
+    decayRate: 2.0,
+    brightness: 0.52,
+    bodyFreq1: 96,
+    bodyFreq2: 196,
+    bodyGain: 0.24,
+    pickNoise: 0.45,
+  },
+  ukulele: {
+    damp: 0.9942,
+    decayRate: 2.4,
+    brightness: 0.72,
+    bodyFreq1: 285,
+    bodyFreq2: 530,
+    bodyGain: 0.2,
+    pickNoise: 0.6,
+  },
+};
+
+const sampleBufferCache = new Map<string, AudioBuffer>();
+
+/**
+ * Generates a realistic 44.1 kHz acoustic plucked string buffer using Extended Karplus-Strong
+ * with low-pass pick-position shaping and wooden body resonance harmonics.
+ */
+function getOrCreateStringBuffer(
+  ctx: AudioContext,
+  instrument: TabInstrument,
+  midi: number,
+  articulation: TabArticulation = 'normal'
+): AudioBuffer {
+  const isHarmonic = articulation === 'harmonic';
+  const key = `${ctx.sampleRate}:${instrument}:${midi}:${isHarmonic ? 'h' : 'n'}`;
+  const cached = sampleBufferCache.get(key);
+  if (cached) return cached;
+
+  const sr = ctx.sampleRate;
+  const profile = VOICE_PROFILES[instrument];
+  const targetFreq = midiToFreq(isHarmonic ? midi + 12 : midi);
+  const durSec = isHarmonic ? 2.6 : midi < 50 ? 2.8 : 2.1;
+  const totalSamples = Math.floor(durSec * sr);
+  const buf = ctx.createBuffer(1, totalSamples, sr);
+  const out = buf.getChannelData(0);
+
+  // Extended fractional Karplus-Strong delay line
+  const exactPeriod = sr / targetFreq;
+  const intPeriod = Math.max(8, Math.floor(exactPeriod));
+  const frac = exactPeriod - intPeriod;
+  const ring = new Float32Array(intPeriod + 2);
+
+  // Excitation burst shaped by instrument brightness & pick position
+  let lp = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const white = (Math.random() * 2 - 1) * profile.pickNoise;
+    // Triangle harmonic excitation for bell-like natural harmonics
+    const excit = isHarmonic
+      ? Math.sin((2 * Math.PI * i) / ring.length) * 0.72 + white * 0.08
+      : white;
+    lp = lp + profile.brightness * (excit - lp);
+    ring[i] = lp;
   }
-  const damp = muted ? 0.945 : 0.992;
-  let prev = 0;
+
   let idx = 0;
-  for (let i = startSample; i < end; i++) {
-    const val = ring[idx];
-    const next = 0.5 * (val + prev) * damp;
-    ring[idx] = next;
-    prev = val;
-    idx = (idx + 1) % period;
-    const t = (i - startSample) / sampleRate;
-    const env = Math.min(1, t / 0.004) * Math.exp(-t * (muted ? 14 : 2.1));
-    buf[i] += val * gain * env;
+  let prev = 0;
+  let body1 = 0;
+  let body2 = 0;
+  const damp = isHarmonic ? 0.9975 : profile.damp;
+  const w1 = (2 * Math.PI * profile.bodyFreq1) / sr;
+  const w2 = (2 * Math.PI * profile.bodyFreq2) / sr;
+  const a1 = 2 * Math.cos(w1) * 0.985;
+  const a2 = 2 * Math.cos(w2) * 0.98;
+  let b1p = 0;
+  let b2p = 0;
+
+  for (let i = 0; i < totalSamples; i++) {
+    const nextIdx = (idx + 1) % ring.length;
+    const raw = ring[idx] * (1 - frac) + ring[nextIdx] * frac;
+    const filtered = 0.5 * (raw + prev) * damp;
+    ring[idx] = filtered;
+    prev = raw;
+    idx = nextIdx;
+
+    // Subtle wooden acoustic body cavity resonance
+    const r1 = a1 * body1 - 0.97 * b1p + raw * 0.05;
+    b1p = body1;
+    body1 = r1;
+    const r2 = a2 * body2 - 0.96 * b2p + raw * 0.04;
+    b2p = body2;
+    body2 = r2;
+
+    const t = i / sr;
+    const env = Math.min(1, t / 0.0028) * Math.exp(-t * (isHarmonic ? 1.1 : profile.decayRate));
+    out[i] = (raw + (body1 + body2) * profile.bodyGain) * env * 0.75;
+  }
+
+  if (sampleBufferCache.size > 240) {
+    sampleBufferCache.clear();
+  }
+  sampleBufferCache.set(key, buf);
+  return buf;
+}
+
+let sharedCtx: AudioContext | null = null;
+function getSharedCtx(): AudioContext {
+  if (!sharedCtx || sharedCtx.state === 'closed') {
+    sharedCtx = new AudioContext();
+  }
+  if (sharedCtx.state === 'suspended') {
+    sharedCtx.resume().catch(() => {});
+  }
+  return sharedCtx;
+}
+
+/** Schedules a realistic plucked guitar or ukulele note on an AudioContext */
+export function schedulePluckedNote(
+  ctx: AudioContext,
+  when: number,
+  instrument: TabInstrument,
+  midi: number,
+  gain = 0.55,
+  articulation: TabArticulation = 'normal',
+  pan = 0
+) {
+  const buf = getOrCreateStringBuffer(ctx, instrument, midi, articulation);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+
+  const g = ctx.createGain();
+  const level = articulation === 'hammer' || articulation === 'pull' ? gain * 0.72 : gain;
+  g.gain.setValueAtTime(level, when);
+
+  if (typeof ctx.createStereoPanner === 'function') {
+    const panner = ctx.createStereoPanner();
+    panner.pan.setValueAtTime(Math.max(-0.5, Math.min(0.5, pan)), when);
+    src.connect(g).connect(panner).connect(ctx.destination);
+  } else {
+    src.connect(g).connect(ctx.destination);
+  }
+  src.start(when);
+}
+
+/** Auditions a single clicked note on the SVG Tab or Live Fretboard */
+export function playSingleTabNote(
+  instrument: TabInstrument,
+  stringIdx: number,
+  fret: number,
+  articulation: TabArticulation = 'normal'
+) {
+  const ctx = getSharedCtx();
+  const midi = tabNoteToMidi(instrument, stringIdx, fret);
+  const totalStrings = INSTRUMENT_TUNING_MIDI[instrument].length;
+  const pan = (stringIdx / Math.max(1, totalStrings - 1) - 0.5) * 0.45;
+  schedulePluckedNote(ctx, ctx.currentTime + 0.01, instrument, midi, 0.7, articulation, pan);
+}
+
+/** Plays an open reference string tone for the Guitar/Ukulele Tuner modal */
+export function playReferenceString(instrument: TabInstrument, stringIdx: number) {
+  const ctx = getSharedCtx();
+  const tuning = INSTRUMENT_TUNING_MIDI[instrument];
+  const midi = tuning[Math.max(0, Math.min(tuning.length - 1, stringIdx))];
+  schedulePluckedNote(ctx, ctx.currentTime + 0.01, instrument, midi, 0.85, 'normal', 0);
+}
+
+export function playMetronomeClick(
+  ctx: AudioContext,
+  when: number,
+  accent: boolean,
+  sound: 'click' | 'hihat' | 'speaker_hihat',
+  volume: number
+) {
+  if (volume <= 0.01) return;
+  if (sound === 'click') {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(accent ? 1320 : 880, when);
+    g.gain.setValueAtTime(volume * (accent ? 0.34 : 0.2), when);
+    g.gain.exponentialRampToValueAtTime(0.001, when + 0.055);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(when);
+    osc.stop(when + 0.065);
+  } else {
+    const dur = 0.04;
+    const buffer = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / 170);
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const filt = ctx.createBiquadFilter();
+    filt.type = 'highpass';
+    filt.frequency.value = accent ? 6500 : 8200;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(volume * (accent ? 0.28 : 0.16), when);
+    g.gain.exponentialRampToValueAtTime(0.001, when + dur);
+    src.connect(filt).connect(g).connect(ctx.destination);
+    src.start(when);
   }
 }
 
-/** Synthesizes a warm vocal/melody formant guide note */
-function addVocalTone(
-  buf: Float32Array,
-  sampleRate: number,
-  startSample: number,
-  freq: number,
-  durationSec: number,
-  gain: number
+export function playChordStrumNow(
+  ctx: AudioContext,
+  when: number,
+  chord: string,
+  direction: 'D' | 'U' | 'B' | 'P' | 'X',
+  _durationSec = 0.45,
+  muted = false
 ) {
-  const len = Math.floor(durationSec * sampleRate);
-  if (startSample >= buf.length || len <= 16) return;
-  const end = Math.min(buf.length, startSample + len);
-  for (let i = startSample; i < end; i++) {
-    const t = (i - startSample) / sampleRate;
-    const vib = Math.sin(2 * Math.PI * 5.2 * t) * 0.006 * Math.min(1, t * 2);
-    const f = freq * (1 + vib);
-    const wave =
-      0.65 * Math.sin(2 * Math.PI * f * t) +
-      0.24 * Math.sin(2 * Math.PI * f * 2 * t) +
-      0.11 * Math.sin(2 * Math.PI * f * 3 * t);
-    const attack = Math.min(1, t / 0.04);
-    const release = Math.min(1, Math.max(0, (durationSec - t) / 0.08));
-    buf[i] += wave * gain * attack * release;
+  const midiNotes = getChordMidiNotes(chord);
+  const notes =
+    direction === 'B'
+      ? [midiNotes[0]]
+      : direction === 'P'
+      ? midiNotes.slice(-3)
+      : direction === 'U'
+      ? midiNotes.slice(-3).reverse()
+      : midiNotes;
+
+  notes.forEach((m, idx) => {
+    schedulePluckedNote(
+      ctx,
+      when + idx * 0.012,
+      muted ? 'nylon' : 'steel',
+      m,
+      direction === 'X' ? 0.25 : direction === 'B' ? 0.65 : 0.42,
+      'normal',
+      (idx / Math.max(1, notes.length) - 0.5) * 0.35
+    );
+  });
+}
+
+/**
+ * Real-time Web Audio lookahead scheduler for interactive SVG Tab playback.
+ * Supports instant speed changes (30%-130%), instrument switching, A-B loop, count-in, and metronome overlay.
+ */
+export class TabPlaybackScheduler {
+  private ctx: AudioContext | null = null;
+  private timer: number | null = null;
+  private running = false;
+  private startedAtCtx = 0;
+  private startBeat = 0;
+  private lastScheduledBeat = -1;
+  private countInRemaining = 0;
+
+  private measures: TabMeasure[] = [];
+  private bpm = 120;
+  private beatsPerBar = 4;
+  private instrument: TabInstrument = 'steel';
+  private playbackRate = 1;
+  private loopRange: [number, number] | null = null;
+  private withMetronome = false;
+  private onPosition?: (barIdx: number, beatInBar: number, countingIn: number) => void;
+  private onEnd?: () => void;
+
+  configure(opts: {
+    measures: TabMeasure[];
+    bpm: number;
+    beatsPerBar: number;
+    instrument: TabInstrument;
+    playbackRate: number;
+    loopRange: [number, number] | null;
+    withMetronome: boolean;
+    onPosition?: (barIdx: number, beatInBar: number, countingIn: number) => void;
+    onEnd?: () => void;
+  }) {
+    this.measures = opts.measures;
+    this.bpm = Math.max(30, opts.bpm);
+    this.beatsPerBar = opts.beatsPerBar || 4;
+    this.instrument = opts.instrument;
+    this.playbackRate = Math.max(0.3, Math.min(1.3, opts.playbackRate));
+    this.loopRange = opts.loopRange;
+    this.withMetronome = opts.withMetronome;
+    this.onPosition = opts.onPosition;
+    this.onEnd = opts.onEnd;
+  }
+
+  start(fromBarIdx: number, fromBeatInBar = 0, useCountIn = false) {
+    this.stop();
+    const ctx = getSharedCtx();
+    this.ctx = ctx;
+    this.running = true;
+    this.startBeat = fromBarIdx * this.beatsPerBar + fromBeatInBar;
+    this.lastScheduledBeat = this.startBeat - 0.001;
+    this.countInRemaining = useCountIn ? this.beatsPerBar : 0;
+
+    if (useCountIn) {
+      const secPerBeat = 60 / (this.bpm * this.playbackRate);
+      for (let c = 0; c < this.beatsPerBar; c++) {
+        playMetronomeClick(ctx, ctx.currentTime + 0.05 + c * secPerBeat, c === 0, 'click', 0.85);
+      }
+      this.startedAtCtx = ctx.currentTime + 0.05 + this.beatsPerBar * secPerBeat;
+    } else {
+      this.startedAtCtx = ctx.currentTime + 0.04;
+    }
+
+    const tick = () => {
+      if (!this.running || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const secPerBeat = 60 / (this.bpm * this.playbackRate);
+
+      if (now < this.startedAtCtx) {
+        const beatsLeft = Math.ceil((this.startedAtCtx - now) / secPerBeat);
+        this.onPosition?.(fromBarIdx, fromBeatInBar, Math.min(this.beatsPerBar, Math.max(1, beatsLeft)));
+        return;
+      }
+
+      if (this.countInRemaining > 0) this.countInRemaining = 0;
+
+      const curTotalBeat = this.startBeat + (now - this.startedAtCtx) / secPerBeat;
+      const lookaheadBeat = curTotalBeat + 0.14 / secPerBeat;
+      const loopStartBar = this.loopRange ? this.loopRange[0] - 1 : 0;
+      const loopEndBar = this.loopRange ? this.loopRange[1] : this.measures.length;
+      const loopEndBeat = loopEndBar * this.beatsPerBar;
+
+      if (curTotalBeat >= loopEndBeat) {
+        if (this.loopRange) {
+          this.startBeat = loopStartBar * this.beatsPerBar;
+          this.lastScheduledBeat = this.startBeat - 0.001;
+          this.startedAtCtx = now;
+          return;
+        } else {
+          this.stop();
+          this.onEnd?.();
+          return;
+        }
+      }
+
+      // Schedule notes & metronome clicks inside [lastScheduledBeat, lookaheadBeat]
+      const startBar = Math.max(0, Math.floor(this.lastScheduledBeat / this.beatsPerBar));
+      const endBar = Math.min(this.measures.length - 1, Math.floor(lookaheadBeat / this.beatsPerBar));
+      const totalStrings = INSTRUMENT_TUNING_MIDI[this.instrument].length;
+
+      for (let b = startBar; b <= endBar; b++) {
+        const measure = this.measures[b];
+        if (!measure) continue;
+        const barBaseBeat = b * this.beatsPerBar;
+
+        if (this.withMetronome) {
+          for (let mb = 0; mb < this.beatsPerBar; mb++) {
+            const absBeat = barBaseBeat + mb;
+            if (absBeat > this.lastScheduledBeat && absBeat <= lookaheadBeat) {
+              const when = this.startedAtCtx + (absBeat - this.startBeat) * secPerBeat;
+              playMetronomeClick(this.ctx, Math.max(now, when), mb === 0, 'click', 0.55);
+            }
+          }
+        }
+
+        for (const note of measure.notes) {
+          const absBeat = barBaseBeat + note.beatOffset;
+          if (absBeat > this.lastScheduledBeat && absBeat <= lookaheadBeat) {
+            const when = this.startedAtCtx + (absBeat - this.startBeat) * secPerBeat;
+            const midi = tabNoteToMidi(this.instrument, note.string, note.fret);
+            const pan = (note.string / Math.max(1, totalStrings - 1) - 0.5) * 0.42;
+            const vel = note.beatOffset === 0 ? 0.62 : 0.48;
+            schedulePluckedNote(
+              this.ctx,
+              Math.max(now, when),
+              this.instrument,
+              midi,
+              vel,
+              note.articulation,
+              pan
+            );
+          }
+        }
+      }
+
+      this.lastScheduledBeat = lookaheadBeat;
+      const curBar = Math.min(this.measures.length - 1, Math.floor(curTotalBeat / this.beatsPerBar));
+      const curBeat = curTotalBeat - curBar * this.beatsPerBar;
+      this.onPosition?.(curBar, curBeat, 0);
+    };
+
+    tick();
+    this.timer = window.setInterval(tick, 28);
+  }
+
+  stop() {
+    this.running = false;
+    if (this.timer !== null) {
+      window.clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  isRunning(): boolean {
+    return this.running;
+  }
+
+  /** Dynamically updates speed without restarting playback */
+  setPlaybackRate(rate: number) {
+    const next = Math.max(0.3, Math.min(1.3, rate));
+    if (this.running && this.ctx) {
+      const now = this.ctx.currentTime;
+      if (now >= this.startedAtCtx) {
+        const oldSpb = 60 / (this.bpm * this.playbackRate);
+        this.startBeat = this.startBeat + (now - this.startedAtCtx) / oldSpb;
+        this.startedAtCtx = now;
+      }
+    }
+    this.playbackRate = next;
+  }
+
+  setInstrument(inst: TabInstrument) {
+    this.instrument = inst;
+  }
+
+  setLoopRange(range: [number, number] | null) {
+    this.loopRange = range;
+  }
+
+  setWithMetronome(enabled: boolean) {
+    this.withMetronome = enabled;
   }
 }
 
@@ -79,8 +460,8 @@ function encodeWav(left: Float32Array, sampleRate: number): Blob {
   writeStr(8, 'WAVE');
   writeStr(12, 'fmt ');
   view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, 1, true); // mono
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
@@ -97,108 +478,6 @@ function encodeWav(left: Float32Array, sampleRate: number): Blob {
   return new Blob([buffer], { type: 'audio/wav' });
 }
 
-const wavCache = new Map<string, string>();
-
-/** Renders full-mix or vocal-guide WAV Blob URL synchronized strictly to the song beat grid */
-export function renderSongAudioBlobUrl(
-  song: Song,
-  stem: 'full' | 'vocal',
-  mode: 'simple' | 'full' = 'simple'
-): string {
-  if (stem === 'full' && song.localFullAudioUrl) return song.localFullAudioUrl;
-  if (stem === 'vocal' && song.localVocalAudioUrl) return song.localVocalAudioUrl;
-
-  const cacheKey = `${song.id}:${stem}:${mode}:${song.bpm}:${song.totalBars}`;
-  const cached = wavCache.get(cacheKey);
-  if (cached) return cached;
-
-  const sampleRate = 22050;
-  const beatsPerBar = song.beatsPerBar || 4;
-  const secPerBeat = 60 / (song.bpm || 90);
-  const totalSec = Math.max(8, song.totalBars * beatsPerBar * secPerBeat + 0.5);
-  const totalSamples = Math.floor(totalSec * sampleRate);
-  const buf = new Float32Array(totalSamples);
-
-  const grid = mode === 'full' ? song.beatsFull : song.beatsSimple;
-  const pattern = getPatternById(song.recommendedStyles[0]?.id || 'ballad_co_ban');
-
-  for (let b = 0; b < song.totalBars; b++) {
-    const barChords = grid[b] || ['Am', '', '', ''];
-    let activeChord = barChords[0] || song.key || 'Am';
-    const barStartSec = b * beatsPerBar * secPerBeat;
-
-    for (let beat = 0; beat < beatsPerBar; beat++) {
-      if (barChords[beat]) activeChord = barChords[beat];
-      const midiNotes = getChordMidiNotes(activeChord);
-      const beatStartSec = barStartSec + beat * secPerBeat;
-
-      // Guide melody / vocal stem
-      const melodyMidi = midiNotes[beat % midiNotes.length] + (beat === 0 ? 12 : 24);
-      const clampedMelody = melodyMidi > 79 ? melodyMidi - 12 : melodyMidi;
-      if (stem === 'vocal' || b % 2 === 0 || beat === 0) {
-        addVocalTone(
-          buf,
-          sampleRate,
-          Math.floor(beatStartSec * sampleRate),
-          midiToFreq(clampedMelody),
-          secPerBeat * (beat % 2 === 0 ? 0.92 : 0.72),
-          stem === 'vocal' ? 0.24 : 0.08
-        );
-      }
-
-      if (stem === 'full') {
-        // Acoustic guitar strumming per beat/half-beat
-        const subSteps = pattern.steps.filter((s) => s.bar === undefined || s.bar === 1);
-        const stepIdx = Math.min(subSteps.length - 1, beat * 2);
-        const s1 = subSteps[stepIdx];
-        if (s1 && s1.action) {
-          const isMuted = pattern.id === 'palm_mute' || s1.action === 'X';
-          midiNotes.forEach((m, idx) => {
-            addPluck(
-              buf,
-              sampleRate,
-              Math.floor((beatStartSec + idx * 0.011) * sampleRate),
-              midiToFreq(m),
-              isMuted ? 0.26 : secPerBeat * 1.4,
-              s1.accent ? 0.14 : 0.1,
-              isMuted
-            );
-          });
-        }
-        const s2 = subSteps[stepIdx + 1];
-        if (s2 && s2.action && beatsPerBar === 4) {
-          const isMuted = pattern.id === 'palm_mute' || s2.action === 'X';
-          const subset = s2.action === 'U' ? midiNotes.slice(-3).reverse() : midiNotes.slice(0, 3);
-          subset.forEach((m, idx) => {
-            addPluck(
-              buf,
-              sampleRate,
-              Math.floor((beatStartSec + secPerBeat * 0.5 + idx * 0.009) * sampleRate),
-              midiToFreq(m),
-              isMuted ? 0.18 : secPerBeat * 0.75,
-              0.085,
-              isMuted
-            );
-          });
-        }
-      }
-    }
-  }
-
-  // Soft peak normalization
-  let peak = 0;
-  for (let i = 0; i < buf.length; i++) peak = Math.max(peak, Math.abs(buf[i]));
-  if (peak > 0.92) {
-    const scale = 0.9 / peak;
-    for (let i = 0; i < buf.length; i++) buf[i] *= scale;
-  }
-
-  const blob = encodeWav(buf, sampleRate);
-  const url = URL.createObjectURL(blob);
-  wavCache.set(cacheKey, url);
-  return url;
-}
-
 /** Extracts mid-channel vocal bandpass (300Hz-3400Hz) WAV URL from an AudioBuffer */
 export function buildVocalStemFromBuffer(audioBuffer: AudioBuffer): string {
   const sr = audioBuffer.sampleRate;
@@ -207,7 +486,6 @@ export function buildVocalStemFromBuffer(audioBuffer: AudioBuffer): string {
   const ch0 = audioBuffer.getChannelData(0);
   const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
 
-  // Center-channel emphasis + simple high-pass / low-pass bandpass (approx 300-3400 Hz)
   let lp = 0;
   let hp = 0;
   let prev = 0;
@@ -226,79 +504,6 @@ export function buildVocalStemFromBuffer(audioBuffer: AudioBuffer): string {
   return URL.createObjectURL(encodeWav(mono, sr));
 }
 
-export function playMetronomeClick(
-  ctx: AudioContext,
-  when: number,
-  accent: boolean,
-  sound: 'click' | 'hihat' | 'speaker_hihat',
-  volume: number
-) {
-  if (volume <= 0.01) return;
-  if (sound === 'click') {
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(accent ? 1320 : 880, when);
-    g.gain.setValueAtTime(volume * (accent ? 0.38 : 0.22), when);
-    g.gain.exponentialRampToValueAtTime(0.001, when + 0.065);
-    osc.connect(g).connect(ctx.destination);
-    osc.start(when);
-    osc.stop(when + 0.075);
-  } else {
-    const dur = 0.045;
-    const buffer = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / 180);
-    const src = ctx.createBufferSource();
-    src.buffer = buffer;
-    const filt = ctx.createBiquadFilter();
-    filt.type = 'highpass';
-    filt.frequency.value = accent ? 6500 : 8200;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(volume * (accent ? 0.32 : 0.18), when);
-    g.gain.exponentialRampToValueAtTime(0.001, when + dur);
-    src.connect(filt).connect(g).connect(ctx.destination);
-    src.start(when);
-  }
-}
-
-export function playChordStrumNow(
-  ctx: AudioContext,
-  when: number,
-  chord: string,
-  direction: 'D' | 'U' | 'B' | 'P' | 'X',
-  durationSec = 0.45,
-  muted = false
-) {
-  const midiNotes = getChordMidiNotes(chord);
-  const notes =
-    direction === 'B'
-      ? [midiNotes[0]]
-      : direction === 'P'
-      ? midiNotes.slice(-3)
-      : direction === 'U'
-      ? midiNotes.slice(-3).reverse()
-      : midiNotes;
-
-  notes.forEach((m, idx) => {
-    const osc = ctx.createOscillator();
-    const filt = ctx.createBiquadFilter();
-    const g = ctx.createGain();
-    osc.type = direction === 'B' ? 'triangle' : 'sawtooth';
-    osc.frequency.setValueAtTime(midiToFreq(m), when + idx * 0.014);
-    filt.type = 'lowpass';
-    filt.frequency.setValueAtTime(muted ? 900 : 2400, when + idx * 0.014);
-    filt.frequency.exponentialRampToValueAtTime(420, when + idx * 0.014 + durationSec);
-    const peak = direction === 'X' || muted ? 0.065 : direction === 'B' ? 0.16 : 0.085;
-    g.gain.setValueAtTime(0.001, when + idx * 0.014);
-    g.gain.linearRampToValueAtTime(peak, when + idx * 0.014 + 0.012);
-    g.gain.exponentialRampToValueAtTime(0.001, when + idx * 0.014 + (muted ? 0.16 : durationSec));
-    osc.connect(filt).connect(g).connect(ctx.destination);
-    osc.start(when + idx * 0.014);
-    osc.stop(when + idx * 0.014 + durationSec + 0.05);
-  });
-}
-
 export function previewPatternAndLoop(
   pattern: StrummingPattern,
   bpm: number,
@@ -310,7 +515,7 @@ export function previewPatternAndLoop(
   onBeat?: (barIndex: number, stepIndex: number) => void,
   onStop?: () => void
 ): () => void {
-  const ctx = new AudioContext();
+  const ctx = getSharedCtx();
   const secPerBeat = 60 / Math.max(40, bpm);
   const stepsPerBar = pattern.steps.filter((s) => s.bar === undefined || s.bar === 1).length;
   const secPerStep = (pattern.beatsPerBar * secPerBeat) / stepsPerBar;
@@ -321,15 +526,15 @@ export function previewPatternAndLoop(
 
   for (let bar = 0; bar < bars; bar++) {
     const chord = progression[bar % Math.max(1, progression.length)] || 'Am';
-    const barSteps = pattern.barsInPattern === 2
-      ? pattern.steps.filter((s) => s.bar === (bar % 2) + 1)
-      : pattern.steps;
+    const barSteps =
+      pattern.barsInPattern === 2
+        ? pattern.steps.filter((s) => s.bar === (bar % 2) + 1)
+        : pattern.steps;
 
     barSteps.forEach((step, sIdx) => {
       const t = startTime + (bar * stepsPerBar + sIdx) * secPerStep;
       if (withMetronome && (step.label !== '&' || pattern.meter === '6/8')) {
-        const isAccent = sIdx === 0;
-        playMetronomeClick(ctx, t, isAccent, metronomeSound, volume);
+        playMetronomeClick(ctx, t, sIdx === 0, metronomeSound, volume);
       }
       if (step.action) {
         playChordStrumNow(
@@ -357,7 +562,6 @@ export function previewPatternAndLoop(
     window.setTimeout(() => {
       if (!stopped) {
         stopped = true;
-        ctx.close().catch(() => {});
         onStop?.();
       }
     }, endMs)
@@ -367,7 +571,6 @@ export function previewPatternAndLoop(
     if (stopped) return;
     stopped = true;
     timers.forEach((id) => window.clearTimeout(id));
-    ctx.close().catch(() => {});
     onStop?.();
   };
 }

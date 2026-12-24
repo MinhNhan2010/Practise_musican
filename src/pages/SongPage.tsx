@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   collection,
   addDoc,
+  deleteDoc,
   doc,
   getDoc,
   setDoc,
@@ -9,7 +10,7 @@ import {
   query,
   where,
 } from 'firebase/firestore';
-import { ExternalLink, Upload, Plus, Save, Play, Square } from 'lucide-react';
+import { ExternalLink, Upload, Plus, Save, Play, Square, Star } from 'lucide-react';
 import {
   db,
   OperationType,
@@ -18,13 +19,25 @@ import {
 } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 import { analyzeAudioFile } from '../lib/audioAnalyzer';
-import { renderSongAudioBlobUrl } from '../lib/audioSynth';
+import { TabPlaybackScheduler } from '../lib/audioSynth';
+import { getSongTabMeasures, INSTRUMENT_META } from '../lib/tabData';
 import { STRUMMING_PATTERNS } from '../lib/strummingPatterns';
 import { runSimulatedGrade, recordAndGradePractice } from '../lib/micGrader';
-import type { ChordVersion, GradeResult, Song } from '../lib/types';
+import type {
+  ChordVersion,
+  FavoriteSong,
+  GradeResult,
+  Song,
+  TabInstrument,
+} from '../lib/types';
 import { ChordDiagramPopover } from '../components/ChordDiagramPopover';
-import { AudioPlayerBar } from '../components/AudioPlayerBar';
+import { AudioPlayerBar, type AudioSourceMode, type ViewTabMode } from '../components/AudioPlayerBar';
 import { ChordBeatGrid } from '../components/ChordBeatGrid';
+import { InteractiveTabPlayer } from '../components/InteractiveTabPlayer';
+import { LiveFretboard } from '../components/LiveFretboard';
+import { ChordSheetView } from '../components/ChordSheetView';
+import { TunerModal } from '../components/TunerModal';
+import { YouTubeSyncPlayer, type YouTubeSyncHandle } from '../components/YouTubeSyncPlayer';
 
 interface SongPageProps {
   onNavigate: (path: string) => void;
@@ -43,27 +56,40 @@ export function SongPage({ onNavigate }: SongPageProps) {
   const { user, ensureSignedIn } = useAuth();
   const [catalog, setCatalog] = useState<Song[]>([]);
   const [userSongs, setUserSongs] = useState<Song[]>([]);
+  const [favorites, setFavorites] = useState<FavoriteSong[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [selectedId, setSelectedId] = useState<string>(
     () => window.location.hash.replace(/^#/, '') || 'uzOE3c12w0U'
   );
   const [searchQ, setSearchQ] = useState('');
-  const [sortBy, setSortBy] = useState<'newest' | 'title' | 'key' | 'style'>('newest');
+  const [sortBy, setSortBy] = useState<'newest' | 'title' | 'key' | 'style' | 'fav'>('newest');
 
   const [newInput, setNewInput] = useState('');
   const [analyzing, setAnalyzing] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Detail states
+  // Audio, Tab, Instrument & View states
+  const [audioSource, setAudioSource] = useState<AudioSourceMode>('youtube');
+  const [instrument, setInstrument] = useState<TabInstrument>('steel');
+  const [viewMode, setViewMode] = useState<ViewTabMode>('tab');
+  const [showFretboard, setShowFretboard] = useState(true);
   const [chordMode, setChordMode] = useState<'simple' | 'full'>('simple');
-  const [stem, setStem] = useState<'full' | 'vocal'>('full');
+  const [transposeSemi, setTransposeSemi] = useState(0);
   const [playbackRate, setPlaybackRate] = useState(1);
+  const [beatOffsetSec, setBeatOffsetSec] = useState(0);
   const [segmentLen, setSegmentLen] = useState(4);
   const [loopRange, setLoopRange] = useState<[number, number] | null>(null);
-  const [activeBar, setActiveBar] = useState<number | null>(null);
-  const [activeBeat, setActiveBeat] = useState<number | null>(null);
+  const [countInEnabled, setCountInEnabled] = useState(false);
+  const [withMetronome, setWithMetronome] = useState(false);
+  const [autoScroll, setAutoScroll] = useState(true);
+  const [countingIn, setCountingIn] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [activeBar, setActiveBar] = useState<number | null>(0);
+  const [activeBeatFloat, setActiveBeatFloat] = useState(0);
+
   const [selectedChordDiagram, setSelectedChordDiagram] = useState<string | null>(null);
+  const [showTuner, setShowTuner] = useState(false);
 
   // Error reporting
   const [reportMode, setReportMode] = useState(false);
@@ -88,9 +114,16 @@ export function SongPage({ onNavigate }: SongPageProps) {
   const abortRef = useRef<AbortController | null>(null);
 
   const audioRef = useRef<HTMLAudioElement>(null);
+  const ytRef = useRef<YouTubeSyncHandle>(null);
   const checkCardRef = useRef<HTMLElement>(null);
+  const tabSchedulerRef = useRef<TabPlaybackScheduler | null>(null);
 
-  // Sync URL hash changes
+  useEffect(() => {
+    const sched = new TabPlaybackScheduler();
+    tabSchedulerRef.current = sched;
+    return () => sched.stop();
+  }, []);
+
   useEffect(() => {
     const onHash = () => {
       const id = window.location.hash.replace(/^#/, '');
@@ -100,7 +133,7 @@ export function SongPage({ onNavigate }: SongPageProps) {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  // Load shared public catalog from backend API (backed by Firestore Admin SDK)
+  // Load shared public catalog from backend API
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -124,13 +157,15 @@ export function SongPage({ onNavigate }: SongPageProps) {
     };
   }, []);
 
-  // Load user's private songs & chord versions only when authenticated
+  // Load user's private songs, chord versions & favorites strictly inside auth listener
   useEffect(() => {
     if (!user) {
       setUserSongs([]);
       setVersions([]);
+      setFavorites([]);
       return;
     }
+
     const qSongs = query(collection(db, 'songs'), where('ownerId', '==', user.uid));
     const unsubSongs = onSnapshot(
       qSongs,
@@ -179,18 +214,34 @@ export function SongPage({ onNavigate }: SongPageProps) {
     const unsubVer = onSnapshot(
       qVer,
       (snap) => {
-        const list: ChordVersion[] = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<ChordVersion, 'id'>),
-        }));
-        setVersions(list);
+        setVersions(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<ChordVersion, 'id'>),
+          }))
+        );
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'chordVersions')
+    );
+
+    const qFav = query(collection(db, 'favoriteSongs'), where('ownerId', '==', user.uid));
+    const unsubFav = onSnapshot(
+      qFav,
+      (snap) => {
+        setFavorites(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<FavoriteSong, 'id'>),
+          }))
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'favoriteSongs')
     );
 
     return () => {
       unsubSongs();
       unsubVer();
+      unsubFav();
     };
   }, [user]);
 
@@ -201,14 +252,17 @@ export function SongPage({ onNavigate }: SongPageProps) {
     return Array.from(map.values());
   }, [catalog, userSongs]);
 
+  const favSongIdSet = useMemo(() => new Set(favorites.map((f) => f.songId)), [favorites]);
+
   const filteredSongs = useMemo(() => {
     const q = searchQ.trim().toLowerCase();
     let list = allSongs.filter(
       (s) =>
-        !q ||
-        s.title.toLowerCase().includes(q) ||
-        s.artist.toLowerCase().includes(q) ||
-        s.key.toLowerCase().includes(q)
+        (!q ||
+          s.title.toLowerCase().includes(q) ||
+          s.artist.toLowerCase().includes(q) ||
+          s.key.toLowerCase().includes(q)) &&
+        (sortBy !== 'fav' || favSongIdSet.has(s.id))
     );
     list = [...list];
     if (sortBy === 'title') list.sort((a, b) => a.title.localeCompare(b.title, 'vi'));
@@ -221,7 +275,7 @@ export function SongPage({ onNavigate }: SongPageProps) {
       list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
     }
     return list;
-  }, [allSongs, searchQ, sortBy]);
+  }, [allSongs, searchQ, sortBy, favSongIdSet]);
 
   const activeSong = useMemo(() => {
     return (
@@ -232,16 +286,32 @@ export function SongPage({ onNavigate }: SongPageProps) {
     );
   }, [allSongs, selectedId]);
 
-  // Reset per-song local UI states on song change
+  const activeFavDoc = useMemo(
+    () => (activeSong ? favorites.find((f) => f.songId === activeSong.id) || null : null),
+    [favorites, activeSong]
+  );
+
+  // Stop all playback & choose best default audio source whenever activeSong changes
   useEffect(() => {
+    tabSchedulerRef.current?.stop();
+    setIsPlaying(false);
+    setCountingIn(0);
     setLoopRange(null);
-    setActiveBar(null);
-    setActiveBeat(null);
+    setActiveBar(0);
+    setActiveBeatFloat(0);
+    setBeatOffsetSec(0);
+    setTransposeSemi(0);
     setReportedBars(new Set());
     setReportMode(false);
     setActiveVersionId('auto');
     setEditMode(false);
     setCheckResult(null);
+
+    if (activeSong) {
+      if (activeSong.localFullAudioUrl) setAudioSource('file_full');
+      else if (activeSong.youtubeId) setAudioSource('youtube');
+      else setAudioSource('tab');
+    }
   }, [activeSong?.id]);
 
   const songVersions = useMemo(
@@ -261,17 +331,177 @@ export function SongPage({ onNavigate }: SongPageProps) {
     return chordMode === 'full' ? activeSong.beatsFull : activeSong.beatsSimple;
   }, [activeSong, chordMode, editMode, draftSimple, draftFull, songVersions, activeVersionId]);
 
-  // Audio Blob URL synchronized with current song & stem
-  const audioUrl = useMemo(() => {
+  const tabMeasures = useMemo(() => {
+    if (!activeSong) return [];
+    return getSongTabMeasures(activeSong, displayedGrid, instrument, transposeSemi);
+  }, [activeSong, displayedGrid, instrument, transposeSemi]);
+
+  const activeNotes = useMemo(() => {
+    if (activeBar === null || !tabMeasures[activeBar]) return [];
+    return tabMeasures[activeBar].notes.filter(
+      (n) => Math.abs(n.beatOffset - activeBeatFloat) < 0.45
+    );
+  }, [tabMeasures, activeBar, activeBeatFloat]);
+
+  const localAudioUrl = useMemo(() => {
     if (!activeSong) return '';
-    return renderSongAudioBlobUrl(activeSong, stem, chordMode);
-  }, [activeSong, stem, chordMode]);
+    return audioSource === 'file_vocal'
+      ? activeSong.localVocalAudioUrl || activeSong.localFullAudioUrl || ''
+      : activeSong.localFullAudioUrl || '';
+  }, [activeSong, audioSource]);
+
+  // Keep TabPlaybackScheduler live params synced
+  useEffect(() => {
+    const sched = tabSchedulerRef.current;
+    if (!sched || !activeSong) return;
+    sched.setPlaybackRate(playbackRate);
+    sched.setInstrument(instrument);
+    sched.setLoopRange(loopRange);
+    sched.setWithMetronome(withMetronome);
+  }, [playbackRate, instrument, loopRange, withMetronome, activeSong]);
 
   useEffect(() => {
     if (audioRef.current) {
       audioRef.current.playbackRate = playbackRate;
     }
-  }, [playbackRate, audioUrl]);
+  }, [playbackRate, localAudioUrl]);
+
+  // Sync playhead from YouTube Original Audio
+  const handleYouTubeTime = useCallback(
+    (sec: number) => {
+      if (audioSource !== 'youtube' || !activeSong) return;
+      const adjusted = Math.max(0, sec - beatOffsetSec);
+      const secPerBeat = 60 / (activeSong.bpm || 90);
+      const barDur = secPerBeat * (activeSong.beatsPerBar || 4);
+
+      if (loopRange) {
+        const loopStart = beatOffsetSec + (loopRange[0] - 1) * barDur;
+        const loopEnd = beatOffsetSec + loopRange[1] * barDur;
+        if (sec >= loopEnd) {
+          ytRef.current?.seekTo(loopStart);
+          return;
+        }
+      }
+
+      const totalBeats = adjusted / secPerBeat;
+      const bIdx = Math.min(
+        activeSong.totalBars - 1,
+        Math.floor(totalBeats / (activeSong.beatsPerBar || 4))
+      );
+      const bFloat = totalBeats - bIdx * (activeSong.beatsPerBar || 4);
+      setActiveBar(bIdx);
+      setActiveBeatFloat(bFloat);
+    },
+    [audioSource, activeSong, beatOffsetSec, loopRange]
+  );
+
+  const handleAudioSourceChange = (next: AudioSourceMode) => {
+    tabSchedulerRef.current?.stop();
+    ytRef.current?.pause();
+    audioRef.current?.pause();
+    setIsPlaying(false);
+    setCountingIn(0);
+    setAudioSource(next);
+  };
+
+  const handleTogglePlay = () => {
+    if (!activeSong) return;
+    if (audioSource === 'youtube') {
+      if (isPlaying) {
+        ytRef.current?.pause();
+        setIsPlaying(false);
+      } else {
+        ytRef.current?.play();
+        setIsPlaying(true);
+      }
+      return;
+    }
+    if (audioSource === 'file_full' || audioSource === 'file_vocal') {
+      const a = audioRef.current;
+      if (!a) return;
+      if (a.paused) {
+        a.play().catch(() => {});
+        setIsPlaying(true);
+      } else {
+        a.pause();
+        setIsPlaying(false);
+      }
+      return;
+    }
+    // Tab Synth playback via TabPlaybackScheduler
+    const sched = tabSchedulerRef.current;
+    if (!sched) return;
+    if (isPlaying) {
+      sched.stop();
+      setIsPlaying(false);
+      setCountingIn(0);
+    } else {
+      sched.configure({
+        measures: tabMeasures,
+        bpm: activeSong.bpm,
+        beatsPerBar: activeSong.beatsPerBar || 4,
+        instrument,
+        playbackRate,
+        loopRange,
+        withMetronome,
+        onPosition: (bIdx, beatInBar, countVal) => {
+          setCountingIn(countVal);
+          setActiveBar(bIdx);
+          setActiveBeatFloat(beatInBar);
+        },
+        onEnd: () => {
+          setIsPlaying(false);
+          setCountingIn(0);
+        },
+      });
+      const startBar = loopRange && (activeBar === null || activeBar + 1 < loopRange[0] || activeBar + 1 > loopRange[1])
+        ? loopRange[0] - 1
+        : activeBar ?? 0;
+      sched.start(startBar, 0, countInEnabled);
+      setIsPlaying(true);
+    }
+  };
+
+  const handleSeekBeat = (barIdx: number, beatOffset: number) => {
+    if (!activeSong) return;
+    setActiveBar(barIdx);
+    setActiveBeatFloat(beatOffset);
+    const secPerBeat = 60 / (activeSong.bpm || 90);
+    const targetSec = (barIdx * (activeSong.beatsPerBar || 4) + beatOffset) * secPerBeat;
+
+    if (audioSource === 'youtube') {
+      ytRef.current?.seekTo(beatOffsetSec + targetSec);
+    } else if (audioSource === 'file_full' || audioSource === 'file_vocal') {
+      if (audioRef.current) audioRef.current.currentTime = targetSec;
+    } else if (tabSchedulerRef.current && isPlaying) {
+      tabSchedulerRef.current.start(barIdx, beatOffset, false);
+    }
+  };
+
+  const handleAudioTimeUpdate = () => {
+    const audio = audioRef.current;
+    if (!audio || !activeSong) return;
+    const secPerBeat = 60 / (activeSong.bpm || 90);
+    const barDur = secPerBeat * (activeSong.beatsPerBar || 4);
+
+    if (loopRange) {
+      const loopStartSec = (loopRange[0] - 1) * barDur;
+      const loopEndSec = loopRange[1] * barDur;
+      if (audio.currentTime >= loopEndSec || audio.currentTime < loopStartSec - 0.15) {
+        audio.currentTime = loopStartSec;
+      }
+    }
+
+    const totalBeats = audio.currentTime / secPerBeat;
+    const bIdx = Math.min(
+      activeSong.totalBars - 1,
+      Math.floor(totalBeats / (activeSong.beatsPerBar || 4))
+    );
+    const bFloat = totalBeats - bIdx * (activeSong.beatsPerBar || 4);
+    setActiveBar(bIdx);
+    setActiveBeatFloat(bFloat);
+    setIsPlaying(!audio.paused);
+  };
 
   const selectSong = (id: string) => {
     setSelectedId(id);
@@ -326,7 +556,7 @@ export function SongPage({ onNavigate }: SongPageProps) {
       selectSong(analyzed.id);
       setStatusMsg({
         type: 'ok',
-        text: `Đã phân tích file "${file.name}": Tông ${analyzed.key}, ~${analyzed.bpm} BPM, ${analyzed.totalBars} ô. Nhấn "Lưu vào tài khoản" nếu muốn giữ lại.`,
+        text: `Đã phân tích file "${file.name}": Tông ${analyzed.key}, ~${analyzed.bpm} BPM, ${analyzed.totalBars} ô.`,
       });
     } catch {
       setStatusMsg({
@@ -354,7 +584,7 @@ export function SongPage({ onNavigate }: SongPageProps) {
         }
       }
     } catch {
-      // Document may not exist yet; proceed with create
+      // ignore not-found lookup
     }
     await setDoc(
       ref,
@@ -380,42 +610,33 @@ export function SongPage({ onNavigate }: SongPageProps) {
     if (!u) return;
     try {
       await ensureSongPersisted(activeSong, u.uid);
-      setStatusMsg({ type: 'ok', text: `Đã lưu bài "${activeSong.title}" vào tài khoản của bạn.` });
+      setStatusMsg({ type: 'ok', text: `Đã lưu bài "${activeSong.title}" vào tài khoản.` });
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `songs/${activeSong.id}`);
     }
   };
 
-  const handleAudioTimeUpdate = () => {
-    const audio = audioRef.current;
-    if (!audio || !activeSong) return;
-    const secPerBeat = 60 / (activeSong.bpm || 90);
-    const barDur = secPerBeat * (activeSong.beatsPerBar || 4);
-
-    if (loopRange) {
-      const loopStartSec = (loopRange[0] - 1) * barDur;
-      const loopEndSec = loopRange[1] * barDur;
-      if (audio.currentTime >= loopEndSec || audio.currentTime < loopStartSec - 0.15) {
-        audio.currentTime = loopStartSec;
+  const handleToggleFavorite = async () => {
+    if (!activeSong) return;
+    const u = await ensureSignedIn();
+    if (!u) return;
+    try {
+      if (activeFavDoc) {
+        await deleteDoc(doc(db, 'favoriteSongs', activeFavDoc.id));
+        setStatusMsg({ type: 'ok', text: `Đã bỏ "${activeSong.title}" khỏi Yêu thích.` });
+      } else {
+        const persistedSongId = await ensureSongPersisted(activeSong, u.uid);
+        await addDoc(collection(db, 'favoriteSongs'), {
+          songId: persistedSongId,
+          songTitle: activeSong.title.slice(0, 200),
+          ownerId: u.uid,
+          createdAt: new Date().toISOString(),
+        });
+        setStatusMsg({ type: 'ok', text: `Đã thêm "${activeSong.title}" vào Yêu thích.` });
       }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'favoriteSongs');
     }
-
-    const totalBeats = Math.floor(audio.currentTime / secPerBeat);
-    const bIdx = Math.floor(totalBeats / (activeSong.beatsPerBar || 4));
-    const beatIdx = totalBeats % (activeSong.beatsPerBar || 4);
-    if (bIdx < activeSong.totalBars) {
-      setActiveBar(bIdx);
-      setActiveBeat(beatIdx);
-    }
-  };
-
-  const handleSeekBeat = (barIdx: number, beatIdx: number) => {
-    const audio = audioRef.current;
-    if (!audio || !activeSong) return;
-    const secPerBeat = 60 / (activeSong.bpm || 90);
-    audio.currentTime = (barIdx * activeSong.beatsPerBar + beatIdx) * secPerBeat;
-    setActiveBar(barIdx);
-    setActiveBeat(beatIdx);
   };
 
   const handleToggleReportBar = (barNum: number) => {
@@ -454,7 +675,7 @@ export function SongPage({ onNavigate }: SongPageProps) {
       });
       setStatusMsg({
         type: 'ok',
-        text: `Đã gửi báo cáo sai ở các ô: ${barNumbersStr}. Cảm ơn bạn đóng góp!`,
+        text: `Đã gửi báo cáo sai ở các ô: ${barNumbersStr}.`,
       });
       setReportMode(false);
       setReportedBars(new Set());
@@ -470,6 +691,7 @@ export function SongPage({ onNavigate }: SongPageProps) {
     setDraftSimple(activeSong.beatsSimple.map((r) => [...r]));
     setDraftFull(activeSong.beatsFull.map((r) => [...r]));
     setVersionNameInput(`Bản sửa ${songVersions.length + 1}`);
+    setViewMode('grid');
     setEditMode(true);
   };
 
@@ -501,15 +723,11 @@ export function SongPage({ onNavigate }: SongPageProps) {
   const handleEditCell = (barIdx: number, beatIdx: number, val: string) => {
     if (chordMode === 'full') {
       setDraftFull((prev) =>
-        prev.map((row, r) =>
-          r === barIdx ? row.map((c, i) => (i === beatIdx ? val : c)) : row
-        )
+        prev.map((row, r) => (r === barIdx ? row.map((c, i) => (i === beatIdx ? val : c)) : row))
       );
     } else {
       setDraftSimple((prev) =>
-        prev.map((row, r) =>
-          r === barIdx ? row.map((c, i) => (i === beatIdx ? val : c)) : row
-        )
+        prev.map((row, r) => (r === barIdx ? row.map((c, i) => (i === beatIdx ? val : c)) : row))
       );
     }
   };
@@ -624,7 +842,9 @@ export function SongPage({ onNavigate }: SongPageProps) {
     <div>
       <header className="gc-banner">
         <h1>Chọn bài</h1>
-        <span className="gc-banner-sub">Hợp âm · điệu nên đệm · bài tập cho một bài hát</span>
+        <span className="gc-banner-sub">
+          Âm thanh gốc · Tab đa nhạc cụ · Điệu đệm · Bài tập từng đoạn
+        </span>
       </header>
 
       {statusMsg && (
@@ -637,7 +857,7 @@ export function SongPage({ onNavigate }: SongPageProps) {
       <section className="card">
         <div className="section-label">BÀI HÁT MỚI</div>
         <p className="helper-text">
-          Dán link YouTube, gõ tên bài + ca sĩ, hoặc tải file nhạc — khoảng nửa phút.
+          Dán link YouTube để nghe đúng bản gốc, gõ tên bài + ca sĩ, hoặc tải file nhạc.
         </p>
 
         <form id="f" className="analyze-row" onSubmit={handleAnalyzeSubmit}>
@@ -674,9 +894,7 @@ export function SongPage({ onNavigate }: SongPageProps) {
           </button>
         </form>
 
-        <div className="section-label">
-          BÀI ĐÃ CÓ · {allSongs.length} bài
-        </div>
+        <div className="section-label">BÀI ĐÃ CÓ · {allSongs.length} bài</div>
         <div className="catalog-toolbar">
           <input
             id="songQ"
@@ -693,6 +911,7 @@ export function SongPage({ onNavigate }: SongPageProps) {
                 ['title', 'Tên'],
                 ['key', 'Tông'],
                 ['style', 'Điệu'],
+                ['fav', `★ (${favorites.length})`],
               ] as const
             ).map(([val, label]) => (
               <button
@@ -711,6 +930,13 @@ export function SongPage({ onNavigate }: SongPageProps) {
           {loadingCatalog && (
             <div style={{ padding: 14, color: 'var(--ink-muted)' }}>Đang tải danh sách bài…</div>
           )}
+          {!loadingCatalog && filteredSongs.length === 0 && (
+            <div style={{ padding: 14, color: 'var(--ink-muted)' }}>
+              {sortBy === 'fav'
+                ? 'Bạn chưa lưu bài hát yêu thích nào.'
+                : 'Không tìm thấy bài hát phù hợp.'}
+            </div>
+          )}
           {!loadingCatalog &&
             filteredSongs.map((s) => (
               <button
@@ -719,7 +945,17 @@ export function SongPage({ onNavigate }: SongPageProps) {
                 className={`song-row${activeSong?.id === s.id ? ' active' : ''}`}
                 onClick={() => selectSong(s.id)}
               >
-                <span className="song-row-title">{s.title}</span>
+                <span className="song-row-title">
+                  {favSongIdSet.has(s.id) && (
+                    <Star
+                      size={13}
+                      fill="#F59E0B"
+                      color="#D97706"
+                      style={{ marginRight: 6, verticalAlign: '-2px' }}
+                    />
+                  )}
+                  {s.title}
+                </span>
                 <span className="song-row-key">{s.key}</span>
                 <span className="song-row-style">{s.recommendedStyles[0]?.name || 'Ballad'}</span>
                 <span className="song-row-bpm">{s.bpm} BPM</span>
@@ -764,6 +1000,7 @@ export function SongPage({ onNavigate }: SongPageProps) {
               <span className="badge">{activeSong.beatsPerBar} phách/ô</span>
               <span className="badge">{activeSong.totalBars} ô</span>
               <span className="badge badge-teal">{activeSong.capoText}</span>
+              <span className="badge">{INSTRUMENT_META[instrument].shortName}</span>
             </div>
 
             <div
@@ -787,10 +1024,216 @@ export function SongPage({ onNavigate }: SongPageProps) {
                 </a>
               )}
               <span>
-                phân tích lúc {activeSong.analyzedAt || 'mới đây'} · máy có thể nghe sai, tai bạn
-                quyết định.
+                {activeSong.id === 'uzOE3c12w0U'
+                  ? 'Bản gốc YouTube + Tab fingerstyle Guitar sắt/nilon & chuyển soạn Ukulele 4 dây.'
+                  : `phân tích lúc ${activeSong.analyzedAt || 'mới đây'} · chuyển giữa Bản gốc (YouTube) và Tiếng đàn Tab bất cứ lúc nào.`}
               </span>
             </div>
+          </section>
+
+          {/* Official YouTube Original Audio Sync Player */}
+          {audioSource === 'youtube' && activeSong.youtubeId && (
+            <YouTubeSyncPlayer
+              ref={ytRef}
+              youtubeId={activeSong.youtubeId}
+              youtubeUrl={activeSong.youtubeUrl}
+              title={activeSong.title}
+              playbackRate={playbackRate}
+              beatOffsetSec={beatOffsetSec}
+              onBeatOffsetChange={setBeatOffsetSec}
+              onTime={handleYouTubeTime}
+              onPlayingChange={setIsPlaying}
+              onEmbedError={() => {}}
+              onSwitchToTabAudio={() => handleAudioSourceChange('tab')}
+            />
+          )}
+
+          {/* Unified Sticky Playback, Instrument, Speed 30-130%, Loop & View Toolbar */}
+          <AudioPlayerBar
+            song={activeSong}
+            audioRef={audioRef}
+            localAudioUrl={localAudioUrl}
+            audioSource={audioSource}
+            onAudioSourceChange={handleAudioSourceChange}
+            instrument={instrument}
+            onInstrumentChange={setInstrument}
+            viewMode={viewMode}
+            onViewModeChange={setViewMode}
+            showFretboard={showFretboard}
+            onToggleFretboard={() => setShowFretboard((x) => !x)}
+            isPlaying={isPlaying}
+            onTogglePlay={handleTogglePlay}
+            countingIn={countingIn}
+            countInEnabled={countInEnabled}
+            onToggleCountIn={() => setCountInEnabled((x) => !x)}
+            withMetronome={withMetronome}
+            onToggleMetronome={() => setWithMetronome((x) => !x)}
+            autoScroll={autoScroll}
+            onToggleAutoScroll={() => setAutoScroll((x) => !x)}
+            chordMode={chordMode}
+            onChordModeChange={setChordMode}
+            playbackRate={playbackRate}
+            onPlaybackRateChange={setPlaybackRate}
+            reportMode={reportMode}
+            reportedCount={reportedBars.size}
+            onToggleReportMode={() => {
+              setReportMode((m) => !m);
+              if (reportMode) setReportedBars(new Set());
+            }}
+            onSubmitReport={handleSubmitReport}
+            onOpenTuner={() => setShowTuner(true)}
+            isFavorited={Boolean(activeFavDoc)}
+            onToggleFavorite={handleToggleFavorite}
+            onJumpToCheck={() =>
+              checkCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            }
+            segmentLen={segmentLen}
+            onSegmentLenChange={setSegmentLen}
+            loopRange={loopRange}
+            onLoopRangeChange={setLoopRange}
+            onTimeUpdate={handleAudioTimeUpdate}
+          />
+
+          {/* Live Interactive Fretboard */}
+          {showFretboard && (
+            <section className="card card-white" style={{ padding: '14px 16px' }}>
+              <LiveFretboard
+                instrument={instrument}
+                activeNotes={activeNotes}
+                activeChord={
+                  activeBar !== null ? tabMeasures[activeBar]?.chord || activeSong.key : activeSong.key
+                }
+              />
+            </section>
+          )}
+
+          {/* Main Interactive View: Tab / Beat Grid / Chord Sheet */}
+          <section className="card">
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 10,
+                marginBottom: 12,
+              }}
+            >
+              <h3 className="section-label" style={{ margin: 0 }}>
+                {viewMode === 'tab'
+                  ? `TAB ${INSTRUMENT_META[instrument].name.toUpperCase()} (${activeSong.totalBars} Ô)`
+                  : viewMode === 'chords'
+                  ? 'BẢN HỢP ÂM & ĐỔI TÔNG (TRANSPOSE)'
+                  : 'HỢP ÂM THEO PHÁCH'}
+              </h3>
+
+              {viewMode === 'tab' && (
+                <span style={{ fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
+                  Chạm nốt để nghe &amp; tua · Kéo qua các ô để lặp đoạn &lt; &gt;
+                </span>
+              )}
+
+              {viewMode === 'grid' && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                  <label
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      fontSize: '0.86rem',
+                    }}
+                  >
+                    <span>Bản</span>
+                    <select
+                      className="select"
+                      style={{ padding: '5px 8px' }}
+                      value={activeVersionId}
+                      disabled={editMode}
+                      onChange={async (e) => {
+                        const val = e.target.value;
+                        if (val === '__new__') await startNewVersionEdit();
+                        else setActiveVersionId(val);
+                      }}
+                    >
+                      <option value="auto">Máy nghe</option>
+                      {songVersions.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.versionName}
+                        </option>
+                      ))}
+                      <option value="__new__">+ Tạo bản mới…</option>
+                    </select>
+                  </label>
+
+                  {!editMode ? (
+                    <button type="button" className="btn btn-sm" onClick={startNewVersionEdit}>
+                      <Plus size={14} /> Bản mới
+                    </button>
+                  ) : (
+                    <>
+                      <input
+                        type="text"
+                        className="input"
+                        style={{ padding: '5px 9px', width: 150, fontSize: '0.85rem' }}
+                        placeholder="Tên bản sửa…"
+                        value={versionNameInput}
+                        onChange={(e) => setVersionNameInput(e.target.value)}
+                        maxLength={80}
+                      />
+                      <button type="button" className="btn btn-sm btn-teal" onClick={saveNewVersion}>
+                        <Save size={14} /> Lưu thành bản mới
+                      </button>
+                      <button type="button" className="btn btn-sm" onClick={() => setEditMode(false)}>
+                        Huỷ
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {viewMode === 'tab' && (
+              <InteractiveTabPlayer
+                measures={tabMeasures}
+                instrument={instrument}
+                beatsPerBar={activeSong.beatsPerBar || 4}
+                activeBar={activeBar}
+                activeBeatFloat={activeBeatFloat}
+                loopRange={loopRange}
+                autoScroll={autoScroll}
+                onSeekNote={handleSeekBeat}
+                onSelectLoopRange={(start, end) => setLoopRange([start, end])}
+              />
+            )}
+
+            {viewMode === 'grid' && (
+              <ChordBeatGrid
+                grid={displayedGrid}
+                beatsPerBar={activeSong.beatsPerBar}
+                activeBar={activeBar}
+                activeBeat={Math.floor(activeBeatFloat)}
+                loopRange={loopRange}
+                reportMode={reportMode}
+                reportedBars={reportedBars}
+                editMode={editMode}
+                onToggleReportBar={handleToggleReportBar}
+                onSelectLoopRange={(start, end) => setLoopRange([start, end])}
+                onSeekBeat={handleSeekBeat}
+                onEditCell={handleEditCell}
+              />
+            )}
+
+            {viewMode === 'chords' && (
+              <ChordSheetView
+                baseKey={activeSong.key}
+                grid={displayedGrid}
+                activeBar={activeBar}
+                transposeSemi={transposeSemi}
+                onTransposeChange={setTransposeSemi}
+                onChordClick={(chord) => setSelectedChordDiagram(chord)}
+                onSeekBar={(barIdx) => handleSeekBeat(barIdx, 0)}
+              />
+            )}
           </section>
 
           {/* Two-Column Analysis */}
@@ -851,124 +1294,6 @@ export function SongPage({ onNavigate }: SongPageProps) {
               </div>
             </section>
           </div>
-
-          {/* Sticky Playback & Loop Toolbar */}
-          <AudioPlayerBar
-            song={activeSong}
-            audioRef={audioRef}
-            audioUrl={audioUrl}
-            chordMode={chordMode}
-            onChordModeChange={setChordMode}
-            stem={stem}
-            onStemChange={setStem}
-            playbackRate={playbackRate}
-            onPlaybackRateChange={setPlaybackRate}
-            reportMode={reportMode}
-            reportedCount={reportedBars.size}
-            onToggleReportMode={() => {
-              setReportMode((m) => !m);
-              if (reportMode) setReportedBars(new Set());
-            }}
-            onSubmitReport={handleSubmitReport}
-            onJumpToCheck={() =>
-              checkCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-            }
-            segmentLen={segmentLen}
-            onSegmentLenChange={setSegmentLen}
-            loopRange={loopRange}
-            onLoopRangeChange={setLoopRange}
-            onTimeUpdate={handleAudioTimeUpdate}
-          />
-
-          {/* Beat-Synchronized Chord Grid */}
-          <section className="card">
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: 10,
-                marginBottom: 12,
-              }}
-            >
-              <h3 className="section-label" style={{ margin: 0 }}>
-                HỢP ÂM THEO PHÁCH
-              </h3>
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-                <label
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.86rem' }}
-                >
-                  <span>Bản</span>
-                  <select
-                    className="select"
-                    style={{ padding: '5px 8px' }}
-                    value={activeVersionId}
-                    disabled={editMode}
-                    onChange={async (e) => {
-                      const val = e.target.value;
-                      if (val === '__new__') {
-                        await startNewVersionEdit();
-                      } else {
-                        setActiveVersionId(val);
-                      }
-                    }}
-                  >
-                    <option value="auto">Máy nghe</option>
-                    {songVersions.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.versionName}
-                      </option>
-                    ))}
-                    <option value="__new__">+ Tạo bản mới…</option>
-                  </select>
-                </label>
-
-                {!editMode ? (
-                  <button type="button" className="btn btn-sm" onClick={startNewVersionEdit}>
-                    <Plus size={14} /> Bản mới
-                  </button>
-                ) : (
-                  <>
-                    <input
-                      type="text"
-                      className="input"
-                      style={{ padding: '5px 9px', width: 150, fontSize: '0.85rem' }}
-                      placeholder="Tên bản sửa…"
-                      value={versionNameInput}
-                      onChange={(e) => setVersionNameInput(e.target.value)}
-                      maxLength={80}
-                    />
-                    <button type="button" className="btn btn-sm btn-teal" onClick={saveNewVersion}>
-                      <Save size={14} /> Lưu thành bản mới
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setEditMode(false)}
-                    >
-                      Huỷ
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <ChordBeatGrid
-              grid={displayedGrid}
-              beatsPerBar={activeSong.beatsPerBar}
-              activeBar={activeBar}
-              activeBeat={activeBeat}
-              loopRange={loopRange}
-              reportMode={reportMode}
-              reportedBars={reportedBars}
-              editMode={editMode}
-              onToggleReportBar={handleToggleReportBar}
-              onSelectLoopRange={(start, end) => setLoopRange([start, end])}
-              onSeekBeat={handleSeekBeat}
-              onEditCell={handleEditCell}
-            />
-          </section>
 
           {/* Song Accompaniment Check */}
           <section ref={checkCardRef} className="card">
@@ -1148,6 +1473,10 @@ export function SongPage({ onNavigate }: SongPageProps) {
           chord={selectedChordDiagram}
           onClose={() => setSelectedChordDiagram(null)}
         />
+      )}
+
+      {showTuner && (
+        <TunerModal instrument={instrument} onClose={() => setShowTuner(false)} />
       )}
     </div>
   );
