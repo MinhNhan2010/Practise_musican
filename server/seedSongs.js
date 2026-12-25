@@ -1,93 +1,118 @@
-function makeBeats(patternBars, totalBars, beatsPerBar = 4) {
+function makeStructuredBeats(patternBars, totalBars, beatsPerBar = 4) {
+  const len = patternBars.length;
+  const cloneRow = (src) => Array.from({ length: beatsPerBar }, (_, b) => src[b] ?? '');
   const result = [];
-  for (let i = 0; i < totalBars; i++) {
-    const src = patternBars[i % patternBars.length];
-    const row = Array.from({ length: beatsPerBar }, (_, b) => src[b] ?? '');
-    result.push(row);
+
+  for (let bar = 1; bar <= totalBars; bar++) {
+    let src;
+    if (bar <= 4) {
+      const introSeq = [
+        patternBars[0],
+        patternBars[Math.min(2, len - 1)],
+        patternBars[0],
+        patternBars[len - 1],
+      ];
+      src = introSeq[bar - 1];
+    } else if (bar > totalBars - 4) {
+      const outroSeq = [
+        patternBars[Math.min(2, len - 1)],
+        patternBars[len - 1],
+        patternBars[0],
+        patternBars[0],
+      ];
+      src = outroSeq[bar - (totalBars - 3)];
+    } else if (bar <= 20) {
+      src = bar === 20 ? patternBars[len - 1] : patternBars[(bar - 5) % len];
+    } else if (bar <= 36) {
+      const row = cloneRow(patternBars[(bar - 21) % len]);
+      if (
+        (bar === 28 || bar === 36) &&
+        beatsPerBar >= 4 &&
+        !row[2] &&
+        row[0] !== patternBars[len - 1][0]
+      ) {
+        row[2] = patternBars[len - 1][0];
+      }
+      result.push(row);
+      continue;
+    } else if (bar <= Math.max(40, totalBars - 16)) {
+      if (bar <= 40) {
+        const bridgeSeq = [
+          patternBars[Math.min(2, len - 1)],
+          patternBars[Math.min(3, len - 1)],
+          patternBars[0],
+          patternBars[len - 1],
+        ];
+        src = bridgeSeq[bar - 37];
+      } else {
+        src = patternBars[(bar - 41) % len];
+      }
+    } else {
+      src = patternBars[(bar - Math.max(41, totalBars - 15)) % len];
+    }
+    result.push(cloneRow(src));
   }
   return result;
 }
 
-function buildSunflowerSong() {
-  // Exact 112-bar structure matching reference /bai-hat#uzOE3c12w0U
-  const introSimple = [
-    ['Am', '', '', ''],
-    ['Am', '', '', ''],
-    ['F', '', '', ''],
-    ['G', '', '', ''],
-    ['Am', '', '', ''],
-    ['G', '', '', ''],
-  ];
-  const mainLoopSimple = [
-    ['Am', '', '', ''], // bar 7
-    ['Am', '', '', ''], // bar 8
-    ['F', '', '', ''],  // bar 9
-    ['G', '', '', ''],  // bar 10
-    ['C', '', 'G', ''], // bar 11
-    ['Am', '', '', ''], // bar 12
-    ['F', '', '', ''],  // bar 13
-    ['G', '', '', ''],  // bar 14
-  ];
-  const bridgeSimple = [
-    ['E', '', '', ''],  // bar 15
-    ['Am', '', '', 'Am'], // bar 16
-  ];
+function getSunflowerBarChords(m) {
+  if (m <= 4) return ['Am', m === 4 ? 'Am9' : 'Am'];
+  if (m <= 12) {
+    const c = ['Am', 'F', 'G', 'C', 'Am', 'F', 'G', 'Am'][m - 5];
+    return [c, c];
+  }
+  if (m <= 19) {
+    const c = ['Am', 'F', 'G', 'C', 'G', 'F', 'G'][m - 13];
+    return [c, c];
+  }
+  if (m <= 25) {
+    const c = ['Am', 'Am', 'F', 'G', 'C', 'C'][m - 20];
+    return [c, c];
+  }
+  if (m <= 27) return ['Bb', 'Bb'];
+  if (m <= 29) return ['E', 'E'];
+  if (m <= 45) {
+    return [['F', 'Fmaj7'], ['G', 'G6'], ['Am', 'Am9'], ['Am', 'Am9']][(m - 30) % 4];
+  }
+  if (m === 46) return ['Am', 'Am'];
+  if (m <= 60) {
+    const c = ['F', 'G', 'C', 'Am', 'F', 'G', 'Am', 'Am', 'F', 'G', 'C', 'Am', 'F', 'G'][m - 47];
+    return [c, c];
+  }
+  if (m <= 73) {
+    const c = ['Am', 'F', 'G', 'C', 'G', 'F', 'G', 'Am', 'Am', 'F', 'G', 'C', 'C'][m - 61];
+    return [c, c];
+  }
+  if (m <= 75) return ['Bb', 'Bb'];
+  if (m <= 77) return ['E', 'E'];
+  if (m <= 93) {
+    return [['F', 'Fmaj7'], ['G', 'G6'], ['Am', 'Am9'], ['Am', 'Am9']][(m - 78) % 4];
+  }
+  if (m <= 107) {
+    const c = ['F', 'F', 'Am', 'Am', 'F', 'F', 'Am', 'Am', 'F', 'F', 'Am', 'Am', 'F', 'F'][m - 94];
+    return [c, c === 'F' ? 'Fmaj7' : 'Am9'];
+  }
+  if (m <= 109) return ['E', 'E7'];
+  if (m <= 125) {
+    return [['F', 'Fmaj7'], ['G', 'G6'], ['Am', 'Am9'], ['Am', 'Am9']][(m - 110) % 4];
+  }
+  if (m === 126) return ['Am', 'Am'];
+  if (m <= 140) {
+    const c = ['F', 'G', 'C', 'Am', 'F', 'G', 'Am', 'Am', 'F', 'G', 'C', 'Am', 'F', 'G'][m - 127];
+    return [c, c];
+  }
+  return ['Am', 'Am9'];
+}
 
+function buildSunflowerSong() {
+  // Exact 145-measure authentic fingerstyle structure matching src/lib/sunflowerTab.ts
   const beatsSimple = [];
   const beatsFull = [];
 
-  for (let bar = 1; bar <= 112; bar++) {
-    let sRow;
-    let fRow;
-    if (bar <= 6) {
-      sRow = [...introSimple[bar - 1]];
-      fRow = [...introSimple[bar - 1]];
-      if (bar === 1) fRow[0] = 'Am';
-      if (bar === 5) fRow[0] = 'Am7';
-      if (bar === 6) fRow[0] = 'G';
-    } else if (bar === 7) {
-      sRow = ['Am', '', '', ''];
-      fRow = ['Am7', '', '', ''];
-    } else if (bar === 8) {
-      sRow = ['Am', '', '', ''];
-      fRow = ['Am7', '', '', ''];
-    } else if (bar === 11) {
-      sRow = ['C', '', 'G', ''];
-      fRow = ['C', '', 'G', ''];
-    } else if (bar === 16) {
-      sRow = ['Am/E', '', '', 'Am'];
-      fRow = ['Am/E', '', '', 'Am'];
-    } else if (bar >= 107) {
-      const endSeq = [
-        ['F', '', '', ''],
-        ['G', '', '', ''],
-        ['E', '', '', ''],
-        ['Am', '', '', ''],
-        ['F', '', 'G', ''],
-        ['Am', '', '', ''],
-      ];
-      sRow = [...endSeq[bar - 107]];
-      fRow = [...endSeq[bar - 107]];
-      if (bar === 109) fRow[0] = 'E7';
-      if (bar === 112) fRow[0] = 'Am';
-    } else {
-      const cycleIdx = (bar - 7) % 10;
-      if (cycleIdx < 8) {
-        sRow = [...mainLoopSimple[cycleIdx]];
-        fRow = [...mainLoopSimple[cycleIdx]];
-        if (cycleIdx === 0 || cycleIdx === 1) fRow[0] = 'Am7';
-        if (cycleIdx === 2) fRow[0] = bar % 20 === 9 ? 'F' : 'Fmaj7';
-        if (cycleIdx === 5 && bar > 40) fRow[0] = 'Am7';
-        if (cycleIdx === 7 && bar % 20 === 14) fRow[0] = 'G';
-      } else {
-        sRow = [...bridgeSimple[cycleIdx - 8]];
-        fRow = [...bridgeSimple[cycleIdx - 8]];
-        if (cycleIdx === 8) fRow[0] = bar % 30 === 15 ? 'E' : 'E7';
-        if (cycleIdx === 9) fRow[0] = 'Am/E';
-      }
-    }
-    beatsSimple.push(sRow);
-    beatsFull.push(fRow);
+  for (let bar = 1; bar <= 145; bar++) {
+    const [sChord, fChord] = getSunflowerBarChords(bar);
+    beatsSimple.push([sChord, '', '', '']);
+    beatsFull.push([fChord, '', '', '']);
   }
 
   return {
@@ -98,13 +123,13 @@ function buildSunflowerSong() {
     youtubeId: 'uzOE3c12w0U',
     youtubeUrl: 'https://www.youtube.com/watch?v=uzOE3c12w0U',
     key: 'Am',
-    bpm: 123.5,
+    bpm: 176,
     beatsPerBar: 4,
-    totalBars: 112,
+    totalBars: 145,
     durationSec: 212,
     capoText: 'Không cần capo',
-    mainLoopStart: 7,
-    mainLoopEnd: 14,
+    mainLoopStart: 5,
+    mainLoopEnd: 12,
     recommendedStyles: [
       {
         id: 'palm_mute',
@@ -129,54 +154,55 @@ function buildSunflowerSong() {
       },
     ],
     chordsSummary: [
-      { chord: 'Am', degree: 'i', percent: 37, diatonic: true },
-      { chord: 'G', degree: 'VII', percent: 28, diatonic: true },
-      { chord: 'F', degree: 'VI', percent: 19, diatonic: true },
-      { chord: 'E', degree: 'V', percent: 10, diatonic: false },
-      { chord: 'C', degree: 'III', percent: 5, diatonic: true },
+      { chord: 'Am', degree: 'i', percent: 38, diatonic: true },
+      { chord: 'F', degree: 'VI', percent: 24, diatonic: true },
+      { chord: 'G', degree: 'VII', percent: 21, diatonic: true },
+      { chord: 'C', degree: 'III', percent: 9, diatonic: true },
+      { chord: 'E', degree: 'V', percent: 5, diatonic: false },
+      { chord: 'Bb', degree: 'bII', percent: 3, diatonic: false },
     ],
     beatsSimple,
     beatsFull,
     exercises: [
       {
         step: 1,
-        title: 'Chỉ lo tay trái: đổi hợp âm theo ô, điệu Ballad cơ bản thật chậm',
-        styleId: 'ballad_co_ban',
-        styleName: 'Ballad cơ bản',
-        bpm: 60,
+        title: 'Tập rải Chủ đề A (ô 5–12) thật chậm',
+        styleId: 'ballad_tia',
+        styleName: 'Ballad tỉa',
+        bpm: 64,
         bars: 8,
-        progression: 'Am, Am, F, G, C G, Am, F, G',
-        displayProgression: 'Am | Am | F | G | C G | Am | F | G',
+        progression: 'Am, F, G, C, Am, F, G, Am',
+        displayProgression: 'Am | F | G | C | Am | F | G | Am',
       },
       {
         step: 2,
-        title: 'Palm mute trên 2 hợp âm Am – F',
+        title: 'Tiền điệp khúc Bb → E & vào Điệp khúc',
         styleId: 'palm_mute',
         styleName: 'Palm mute cơ bản',
-        bpm: 60,
+        bpm: 96,
         bars: 4,
-        progression: 'Am, F, Am, F',
-        displayProgression: 'Am | F | Am | F',
+        progression: 'Bb, Bb, E, E',
+        displayProgression: 'Bb | Bb | E | E',
       },
       {
         step: 3,
-        title: 'Palm mute cả vòng, chậm',
+        title: 'Quạt Điệp khúc Fmaj7 – G6 – Am9 tốc độ vừa',
         styleId: 'palm_mute',
         styleName: 'Palm mute cơ bản',
-        bpm: 92,
+        bpm: 132,
         bars: 8,
-        progression: 'Am, Am, F, G, C G, Am, F, G',
-        displayProgression: 'Am | Am | F | G | C G | Am | F | G',
+        progression: 'F, G, Am, Am, F, G, Am, Am',
+        displayProgression: 'F | G | Am | Am | F | G | Am | Am',
       },
       {
         step: 4,
-        title: 'Palm mute cả vòng, tốc độ bài (~124 BPM)',
+        title: 'Chủ đề & Điệp khúc tốc độ bản gốc (~176 BPM)',
         styleId: 'palm_mute',
         styleName: 'Palm mute cơ bản',
-        bpm: 124,
+        bpm: 176,
         bars: 8,
-        progression: 'Am, Am, F, G, C G, Am, F, G',
-        displayProgression: 'Am | Am | F | G | C G | Am | F | G',
+        progression: 'Am, F, G, C, Am, F, G, Am',
+        displayProgression: 'Am | F | G | C | Am | F | G | Am',
       },
     ],
     analyzedAt: '2026-12-24 21:57',
@@ -185,8 +211,8 @@ function buildSunflowerSong() {
 }
 
 function makeCatalogSong(spec) {
-  const beatsSimple = makeBeats(spec.simpleLoop, spec.totalBars, spec.beatsPerBar);
-  const beatsFull = makeBeats(spec.fullLoop, spec.totalBars, spec.beatsPerBar);
+  const beatsSimple = makeStructuredBeats(spec.simpleLoop, spec.totalBars, spec.beatsPerBar);
+  const beatsFull = makeStructuredBeats(spec.fullLoop, spec.totalBars, spec.beatsPerBar);
   return {
     id: spec.id,
     title: spec.title,

@@ -249,7 +249,7 @@ export function InteractiveTabPlayer({
                       </>
                     )}
 
-                    {/* Measure number & chord symbol */}
+                    {/* Measure number, chord symbol & section label */}
                     <text x={mx + 4} y={14} fontSize="10" fontWeight="700" fill="#857F74">
                       {measure.number}
                     </text>
@@ -262,6 +262,18 @@ export function InteractiveTabPlayer({
                     >
                       {measure.chord}
                     </text>
+                    {measure.sectionLabel && (
+                      <text
+                        x={mx + MEASURE_WIDTH - 6}
+                        y={13}
+                        fontSize="9.5"
+                        fontWeight="700"
+                        fill="#92400E"
+                        textAnchor="end"
+                      >
+                        {measure.sectionLabel}
+                      </text>
+                    )}
 
                     {/* Animated Playhead Cursor */}
                     {isActiveMeasure && (
@@ -276,18 +288,31 @@ export function InteractiveTabPlayer({
                       />
                     )}
 
-                    {/* Articulation arcs (tie/hammer/pull) */}
+                    {/* Articulation arcs (tie/hammer/pull) and slide lines */}
                     {Array.from(notesByString.entries()).map(([sIdx, sNotes]) => {
                       const sorted = [...sNotes].sort((a, b) => a.beatOffset - b.beatOffset);
                       const sy = topOffset + sIdx * LINE_GAP;
                       return sorted.slice(0, -1).map((nt, i) => {
                         const nxt = sorted[i + 1];
-                        if (nt.articulation !== 'hammer' && nt.articulation !== 'pull' && nt.articulation !== 'tie') {
-                          return null;
-                        }
                         const x1 = mx + 14 + (nt.beatOffset / beatsPerBar) * (MEASURE_WIDTH - 28);
                         const x2 = mx + 14 + (nxt.beatOffset / beatsPerBar) * (MEASURE_WIDTH - 28);
                         if (x2 - x1 < 8) return null;
+                        if (nt.articulation === 'slide') {
+                          return (
+                            <line
+                              key={`sld-${sIdx}-${i}`}
+                              x1={x1 + 7}
+                              y1={sy + 3}
+                              x2={x2 - 7}
+                              y2={sy - 3}
+                              stroke="#0B84A5"
+                              strokeWidth={1.6}
+                            />
+                          );
+                        }
+                        if (nt.articulation !== 'hammer' && nt.articulation !== 'pull' && nt.articulation !== 'tie') {
+                          return null;
+                        }
                         const bend = nt.articulation === 'tie' ? 11 : -11;
                         return (
                           <path
@@ -309,10 +334,12 @@ export function InteractiveTabPlayer({
                         isActiveMeasure &&
                         Math.abs(activeBeatFloat - nt.beatOffset) < 0.35;
                       const label =
-                        nt.articulation === 'harmonic'
+                        nt.articulation === 'mute'
+                          ? 'X'
+                          : nt.articulation === 'ghost'
+                          ? `(${nt.fret})`
+                          : nt.articulation === 'harmonic'
                           ? `<${nt.fret}>`
-                          : nt.articulation === 'slide' && nt.slideToFret !== undefined
-                          ? `${nt.fret}/${nt.slideToFret}`
                           : String(nt.fret);
                       const pillW = Math.max(16, label.length * 7 + 5);
 
@@ -341,7 +368,15 @@ export function InteractiveTabPlayer({
                             textAnchor="middle"
                             fontSize="11.5"
                             fontWeight={isActiveNote ? '800' : '700'}
-                            fill={isActiveNote ? '#92400E' : '#1E1E1C'}
+                            fill={
+                              isActiveNote
+                                ? '#92400E'
+                                : nt.articulation === 'mute'
+                                ? '#B91C1C'
+                                : nt.articulation === 'ghost'
+                                ? '#857F74'
+                                : '#1E1E1C'
+                            }
                           >
                             {label}
                           </text>

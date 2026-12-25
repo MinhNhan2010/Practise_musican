@@ -103,7 +103,15 @@ export interface FavoriteSong {
 
 export type TabInstrument = 'steel' | 'nylon' | 'ukulele';
 
-export type TabArticulation = 'normal' | 'tie' | 'hammer' | 'pull' | 'slide' | 'harmonic';
+export type TabArticulation =
+  | 'normal'
+  | 'tie'
+  | 'hammer'
+  | 'pull'
+  | 'slide'
+  | 'harmonic'
+  | 'mute'
+  | 'ghost';
 
 export interface TabNote {
   /** Beat offset within the measure (0 .. beatsPerBar) */
@@ -120,6 +128,7 @@ export interface TabNote {
 export interface TabMeasure {
   number: number;
   chord: string;
+  sectionLabel?: string;
   repeatStart?: boolean;
   repeatEnd?: boolean;
   notes: TabNote[];

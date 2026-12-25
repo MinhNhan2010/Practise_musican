@@ -20,7 +20,12 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { analyzeAudioFile } from '../lib/audioAnalyzer';
 import { TabPlaybackScheduler } from '../lib/audioSynth';
-import { getSongTabMeasures, INSTRUMENT_META } from '../lib/tabData';
+import {
+  buildPlaybackSequence,
+  getSongTabMeasures,
+  INSTRUMENT_META,
+  isAuthenticSoloTab,
+} from '../lib/tabData';
 import { STRUMMING_PATTERNS } from '../lib/strummingPatterns';
 import { runSimulatedGrade, recordAndGradePractice } from '../lib/micGrader';
 import type {
@@ -299,7 +304,7 @@ export function SongPage({ onNavigate }: SongPageProps) {
     setLoopRange(null);
     setActiveBar(0);
     setActiveBeatFloat(0);
-    setBeatOffsetSec(0);
+    setBeatOffsetSec(activeSong?.id === 'uzOE3c12w0U' ? 1.2 : 0);
     setTransposeSemi(0);
     setReportedBars(new Set());
     setReportMode(false);
@@ -336,6 +341,8 @@ export function SongPage({ onNavigate }: SongPageProps) {
     return getSongTabMeasures(activeSong, displayedGrid, instrument, transposeSemi);
   }, [activeSong, displayedGrid, instrument, transposeSemi]);
 
+  const playSeq = useMemo(() => buildPlaybackSequence(tabMeasures), [tabMeasures]);
+
   const activeNotes = useMemo(() => {
     if (activeBar === null || !tabMeasures[activeBar]) return [];
     return tabMeasures[activeBar].notes.filter(
@@ -371,12 +378,15 @@ export function SongPage({ onNavigate }: SongPageProps) {
     (sec: number) => {
       if (audioSource !== 'youtube' || !activeSong) return;
       const adjusted = Math.max(0, sec - beatOffsetSec);
+      const beatsPerBar = activeSong.beatsPerBar || 4;
       const secPerBeat = 60 / (activeSong.bpm || 90);
-      const barDur = secPerBeat * (activeSong.beatsPerBar || 4);
+      const barDur = secPerBeat * beatsPerBar;
 
       if (loopRange) {
-        const loopStart = beatOffsetSec + (loopRange[0] - 1) * barDur;
-        const loopEnd = beatOffsetSec + loopRange[1] * barDur;
+        const startSeqIdx = Math.max(0, playSeq.indexOf(loopRange[0] - 1));
+        const spanBars = Math.max(1, loopRange[1] - loopRange[0] + 1);
+        const loopStart = beatOffsetSec + startSeqIdx * barDur;
+        const loopEnd = loopStart + spanBars * barDur;
         if (sec >= loopEnd) {
           ytRef.current?.seekTo(loopStart);
           return;
@@ -384,15 +394,14 @@ export function SongPage({ onNavigate }: SongPageProps) {
       }
 
       const totalBeats = adjusted / secPerBeat;
-      const bIdx = Math.min(
-        activeSong.totalBars - 1,
-        Math.floor(totalBeats / (activeSong.beatsPerBar || 4))
-      );
-      const bFloat = totalBeats - bIdx * (activeSong.beatsPerBar || 4);
+      const seqLen = Math.max(1, playSeq.length);
+      const seqStep = Math.min(seqLen - 1, Math.floor(totalBeats / beatsPerBar));
+      const bIdx = playSeq[seqStep] ?? 0;
+      const bFloat = Math.max(0, Math.min(beatsPerBar - 0.01, totalBeats - seqStep * beatsPerBar));
       setActiveBar(bIdx);
       setActiveBeatFloat(bFloat);
     },
-    [audioSource, activeSong, beatOffsetSec, loopRange]
+    [audioSource, activeSong, beatOffsetSec, loopRange, playSeq]
   );
 
   const handleAudioSourceChange = (next: AudioSourceMode) => {
@@ -466,11 +475,14 @@ export function SongPage({ onNavigate }: SongPageProps) {
     if (!activeSong) return;
     setActiveBar(barIdx);
     setActiveBeatFloat(beatOffset);
+    const beatsPerBar = activeSong.beatsPerBar || 4;
     const secPerBeat = 60 / (activeSong.bpm || 90);
-    const targetSec = (barIdx * (activeSong.beatsPerBar || 4) + beatOffset) * secPerBeat;
+    const targetSec = (barIdx * beatsPerBar + beatOffset) * secPerBeat;
 
     if (audioSource === 'youtube') {
-      ytRef.current?.seekTo(beatOffsetSec + targetSec);
+      const seqIdx = Math.max(0, playSeq.indexOf(barIdx));
+      const ytSec = (seqIdx * beatsPerBar + beatOffset) * secPerBeat;
+      ytRef.current?.seekTo(beatOffsetSec + ytSec);
     } else if (audioSource === 'file_full' || audioSource === 'file_vocal') {
       if (audioRef.current) audioRef.current.currentTime = targetSec;
     } else if (tabSchedulerRef.current && isPlaying) {
@@ -1119,13 +1131,25 @@ export function SongPage({ onNavigate }: SongPageProps) {
                 marginBottom: 12,
               }}
             >
-              <h3 className="section-label" style={{ margin: 0 }}>
-                {viewMode === 'tab'
-                  ? `TAB ${INSTRUMENT_META[instrument].name.toUpperCase()} (${activeSong.totalBars} Ô)`
-                  : viewMode === 'chords'
-                  ? 'BẢN HỢP ÂM & ĐỔI TÔNG (TRANSPOSE)'
-                  : 'HỢP ÂM THEO PHÁCH'}
-              </h3>
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <h3 className="section-label" style={{ margin: 0 }}>
+                  {viewMode === 'tab'
+                    ? `TAB ${INSTRUMENT_META[instrument].name.toUpperCase()} (${tabMeasures.length} Ô)`
+                    : viewMode === 'chords'
+                    ? 'BẢN HỢP ÂM & ĐỔI TÔNG (TRANSPOSE)'
+                    : 'HỢP ÂM THEO PHÁCH'}
+                </h3>
+                {viewMode === 'tab' &&
+                  (isAuthenticSoloTab(activeSong.id) ? (
+                    <span className="badge badge-teal">
+                      ★ Tab Fingerstyle nguyên bản ({tabMeasures.length} ô · đầy đủ Intro, Slap, Điệp khúc, Kết)
+                    </span>
+                  ) : (
+                    <span className="badge">
+                      Tab mẫu đệm gợi ý theo cấu trúc bài (Intro · Phiên khúc · Điệp khúc · Kết)
+                    </span>
+                  ))}
+              </div>
 
               {viewMode === 'tab' && (
                 <span style={{ fontSize: '0.82rem', color: 'var(--ink-muted)' }}>

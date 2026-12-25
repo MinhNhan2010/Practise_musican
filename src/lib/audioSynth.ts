@@ -1,5 +1,6 @@
 import { getChordMidiNotes } from './musicTheory';
 import {
+  buildPlaybackSequence,
   INSTRUMENT_TUNING_MIDI,
   tabNoteToMidi,
 } from './tabData';
@@ -51,6 +52,30 @@ const VOICE_PROFILES: Record<TabInstrument, InstrumentVoiceProfile> = {
 };
 
 const sampleBufferCache = new Map<string, AudioBuffer>();
+let slapBufferCache: AudioBuffer | null = null;
+
+/** Generates a 50ms acoustic thumb-slap / muted string percussion hit */
+function getOrCreateSlapBuffer(ctx: AudioContext): AudioBuffer {
+  if (slapBufferCache && slapBufferCache.sampleRate === ctx.sampleRate) return slapBufferCache;
+  const sr = ctx.sampleRate;
+  const len = Math.floor(sr * 0.055);
+  const buf = ctx.createBuffer(1, len, sr);
+  const out = buf.getChannelData(0);
+  let hpPrev = 0;
+  let lp = 0;
+  for (let i = 0; i < len; i++) {
+    const t = i / sr;
+    const thump = Math.sin(2 * Math.PI * (120 * Math.exp(-t * 14)) * t) * Math.exp(-t * 48) * 0.72;
+    const white = Math.random() * 2 - 1;
+    // Crude bandpass click around ~2400 Hz
+    lp = lp + 0.35 * (white - lp);
+    const click = (white - lp - hpPrev) * Math.exp(-t * 95) * 0.42;
+    hpPrev = (white - lp) * 0.2;
+    out[i] = Math.max(-1, Math.min(1, thump + click));
+  }
+  slapBufferCache = buf;
+  return buf;
+}
 
 /**
  * Generates a realistic 44.1 kHz acoustic plucked string buffer using Extended Karplus-Strong
@@ -62,6 +87,8 @@ function getOrCreateStringBuffer(
   midi: number,
   articulation: TabArticulation = 'normal'
 ): AudioBuffer {
+  if (articulation === 'mute') return getOrCreateSlapBuffer(ctx);
+
   const isHarmonic = articulation === 'harmonic';
   const key = `${ctx.sampleRate}:${instrument}:${midi}:${isHarmonic ? 'h' : 'n'}`;
   const cached = sampleBufferCache.get(key);
@@ -75,17 +102,14 @@ function getOrCreateStringBuffer(
   const buf = ctx.createBuffer(1, totalSamples, sr);
   const out = buf.getChannelData(0);
 
-  // Extended fractional Karplus-Strong delay line
   const exactPeriod = sr / targetFreq;
   const intPeriod = Math.max(8, Math.floor(exactPeriod));
   const frac = exactPeriod - intPeriod;
   const ring = new Float32Array(intPeriod + 2);
 
-  // Excitation burst shaped by instrument brightness & pick position
   let lp = 0;
   for (let i = 0; i < ring.length; i++) {
     const white = (Math.random() * 2 - 1) * profile.pickNoise;
-    // Triangle harmonic excitation for bell-like natural harmonics
     const excit = isHarmonic
       ? Math.sin((2 * Math.PI * i) / ring.length) * 0.72 + white * 0.08
       : white;
@@ -113,7 +137,6 @@ function getOrCreateStringBuffer(
     prev = raw;
     idx = nextIdx;
 
-    // Subtle wooden acoustic body cavity resonance
     const r1 = a1 * body1 - 0.97 * b1p + raw * 0.05;
     b1p = body1;
     body1 = r1;
@@ -144,7 +167,7 @@ function getSharedCtx(): AudioContext {
   return sharedCtx;
 }
 
-/** Schedules a realistic plucked guitar or ukulele note on an AudioContext */
+/** Schedules a realistic plucked guitar, ukulele, or percussive slap note */
 export function schedulePluckedNote(
   ctx: AudioContext,
   when: number,
@@ -159,7 +182,14 @@ export function schedulePluckedNote(
   src.buffer = buf;
 
   const g = ctx.createGain();
-  const level = articulation === 'hammer' || articulation === 'pull' ? gain * 0.72 : gain;
+  const level =
+    articulation === 'ghost'
+      ? gain * 0.18
+      : articulation === 'mute'
+      ? gain * 0.85
+      : articulation === 'hammer' || articulation === 'pull'
+      ? gain * 0.72
+      : gain;
   g.gain.setValueAtTime(level, when);
 
   if (typeof ctx.createStereoPanner === 'function') {
@@ -239,6 +269,10 @@ export function playChordStrumNow(
   muted = false
 ) {
   const midiNotes = getChordMidiNotes(chord);
+  if (direction === 'X') {
+    schedulePluckedNote(ctx, when, 'steel', 40, 0.5, 'mute', 0);
+    return;
+  }
   const notes =
     direction === 'B'
       ? [midiNotes[0]]
@@ -254,7 +288,7 @@ export function playChordStrumNow(
       when + idx * 0.012,
       muted ? 'nylon' : 'steel',
       m,
-      direction === 'X' ? 0.25 : direction === 'B' ? 0.65 : 0.42,
+      direction === 'B' ? 0.65 : 0.42,
       'normal',
       (idx / Math.max(1, notes.length) - 0.5) * 0.35
     );
@@ -263,7 +297,8 @@ export function playChordStrumNow(
 
 /**
  * Real-time Web Audio lookahead scheduler for interactive SVG Tab playback.
- * Supports instant speed changes (30%-130%), instrument switching, A-B loop, count-in, and metronome overlay.
+ * Supports repeat expansion (|: M5-M12 :|), instant speed changes (30%-130%),
+ * instrument switching, A-B loop, count-in, percussive slap, and metronome overlay.
  */
 export class TabPlaybackScheduler {
   private ctx: AudioContext | null = null;
@@ -272,9 +307,9 @@ export class TabPlaybackScheduler {
   private startedAtCtx = 0;
   private startBeat = 0;
   private lastScheduledBeat = -1;
-  private countInRemaining = 0;
 
   private measures: TabMeasure[] = [];
+  private playSeq: number[] = [];
   private bpm = 120;
   private beatsPerBar = 4;
   private instrument: TabInstrument = 'steel';
@@ -296,6 +331,7 @@ export class TabPlaybackScheduler {
     onEnd?: () => void;
   }) {
     this.measures = opts.measures;
+    this.playSeq = buildPlaybackSequence(opts.measures);
     this.bpm = Math.max(30, opts.bpm);
     this.beatsPerBar = opts.beatsPerBar || 4;
     this.instrument = opts.instrument;
@@ -306,14 +342,27 @@ export class TabPlaybackScheduler {
     this.onEnd = opts.onEnd;
   }
 
+  private getActiveSeq(): number[] {
+    if (this.loopRange) {
+      const s = Math.max(0, this.loopRange[0] - 1);
+      const e = Math.min(this.measures.length - 1, this.loopRange[1] - 1);
+      const arr: number[] = [];
+      for (let i = s; i <= e; i++) arr.push(i);
+      return arr;
+    }
+    return this.playSeq.length ? this.playSeq : this.measures.map((_, i) => i);
+  }
+
   start(fromBarIdx: number, fromBeatInBar = 0, useCountIn = false) {
     this.stop();
     const ctx = getSharedCtx();
     this.ctx = ctx;
     this.running = true;
-    this.startBeat = fromBarIdx * this.beatsPerBar + fromBeatInBar;
+
+    const seq = this.getActiveSeq();
+    const seqPos = Math.max(0, seq.indexOf(fromBarIdx));
+    this.startBeat = seqPos * this.beatsPerBar + fromBeatInBar;
     this.lastScheduledBeat = this.startBeat - 0.001;
-    this.countInRemaining = useCountIn ? this.beatsPerBar : 0;
 
     if (useCountIn) {
       const secPerBeat = 60 / (this.bpm * this.playbackRate);
@@ -329,25 +378,26 @@ export class TabPlaybackScheduler {
       if (!this.running || !this.ctx) return;
       const now = this.ctx.currentTime;
       const secPerBeat = 60 / (this.bpm * this.playbackRate);
+      const activeSeq = this.getActiveSeq();
+      const totalSeqBeats = activeSeq.length * this.beatsPerBar;
 
       if (now < this.startedAtCtx) {
         const beatsLeft = Math.ceil((this.startedAtCtx - now) / secPerBeat);
-        this.onPosition?.(fromBarIdx, fromBeatInBar, Math.min(this.beatsPerBar, Math.max(1, beatsLeft)));
+        this.onPosition?.(
+          fromBarIdx,
+          fromBeatInBar,
+          Math.min(this.beatsPerBar, Math.max(1, beatsLeft))
+        );
         return;
       }
 
-      if (this.countInRemaining > 0) this.countInRemaining = 0;
-
       const curTotalBeat = this.startBeat + (now - this.startedAtCtx) / secPerBeat;
       const lookaheadBeat = curTotalBeat + 0.14 / secPerBeat;
-      const loopStartBar = this.loopRange ? this.loopRange[0] - 1 : 0;
-      const loopEndBar = this.loopRange ? this.loopRange[1] : this.measures.length;
-      const loopEndBeat = loopEndBar * this.beatsPerBar;
 
-      if (curTotalBeat >= loopEndBeat) {
+      if (curTotalBeat >= totalSeqBeats) {
         if (this.loopRange) {
-          this.startBeat = loopStartBar * this.beatsPerBar;
-          this.lastScheduledBeat = this.startBeat - 0.001;
+          this.startBeat = 0;
+          this.lastScheduledBeat = -0.001;
           this.startedAtCtx = now;
           return;
         } else {
@@ -357,15 +407,15 @@ export class TabPlaybackScheduler {
         }
       }
 
-      // Schedule notes & metronome clicks inside [lastScheduledBeat, lookaheadBeat]
-      const startBar = Math.max(0, Math.floor(this.lastScheduledBeat / this.beatsPerBar));
-      const endBar = Math.min(this.measures.length - 1, Math.floor(lookaheadBeat / this.beatsPerBar));
+      const startSeqBar = Math.max(0, Math.floor(this.lastScheduledBeat / this.beatsPerBar));
+      const endSeqBar = Math.min(activeSeq.length - 1, Math.floor(lookaheadBeat / this.beatsPerBar));
       const totalStrings = INSTRUMENT_TUNING_MIDI[this.instrument].length;
 
-      for (let b = startBar; b <= endBar; b++) {
-        const measure = this.measures[b];
+      for (let sBar = startSeqBar; sBar <= endSeqBar; sBar++) {
+        const measureIdx = activeSeq[sBar];
+        const measure = this.measures[measureIdx];
         if (!measure) continue;
-        const barBaseBeat = b * this.beatsPerBar;
+        const barBaseBeat = sBar * this.beatsPerBar;
 
         if (this.withMetronome) {
           for (let mb = 0; mb < this.beatsPerBar; mb++) {
@@ -398,9 +448,10 @@ export class TabPlaybackScheduler {
       }
 
       this.lastScheduledBeat = lookaheadBeat;
-      const curBar = Math.min(this.measures.length - 1, Math.floor(curTotalBeat / this.beatsPerBar));
-      const curBeat = curTotalBeat - curBar * this.beatsPerBar;
-      this.onPosition?.(curBar, curBeat, 0);
+      const curSeqBar = Math.min(activeSeq.length - 1, Math.floor(curTotalBeat / this.beatsPerBar));
+      const curMeasureIdx = activeSeq[curSeqBar] ?? 0;
+      const curBeat = curTotalBeat - curSeqBar * this.beatsPerBar;
+      this.onPosition?.(curMeasureIdx, curBeat, 0);
     };
 
     tick();
@@ -419,7 +470,6 @@ export class TabPlaybackScheduler {
     return this.running;
   }
 
-  /** Dynamically updates speed without restarting playback */
   setPlaybackRate(rate: number) {
     const next = Math.max(0.3, Math.min(1.3, rate));
     if (this.running && this.ctx) {
@@ -478,7 +528,6 @@ function encodeWav(left: Float32Array, sampleRate: number): Blob {
   return new Blob([buffer], { type: 'audio/wav' });
 }
 
-/** Extracts mid-channel vocal bandpass (300Hz-3400Hz) WAV URL from an AudioBuffer */
 export function buildVocalStemFromBuffer(audioBuffer: AudioBuffer): string {
   const sr = audioBuffer.sampleRate;
   const len = Math.min(audioBuffer.length, sr * 240);
