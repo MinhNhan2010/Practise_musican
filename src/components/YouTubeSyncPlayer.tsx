@@ -4,8 +4,21 @@ import {
   useImperativeHandle,
   useRef,
   useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { ExternalLink, Maximize2, Minimize2, RotateCcw } from 'lucide-react';
+import {
+  CornerDownRight,
+  ExternalLink,
+  GripHorizontal,
+  Maximize2,
+  Minimize2,
+  Pin,
+  PinOff,
+  Play,
+  RotateCcw,
+  X,
+} from 'lucide-react';
 
 declare global {
   interface Window {
@@ -113,12 +126,26 @@ export const YouTubeSyncPlayer = forwardRef<YouTubeSyncHandle, YouTubeSyncPlayer
     },
     ref
   ) {
+    const anchorRef = useRef<HTMLDivElement>(null);
+    const cardRef = useRef<HTMLDivElement>(null);
     const mountRef = useRef<HTMLDivElement>(null);
     const playerRef = useRef<YTPlayerInstance | null>(null);
     const readyRef = useRef(false);
+    const dragOffsetRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+
     const [expanded, setExpanded] = useState(false);
     const [embedErr, setEmbedErr] = useState<number | null>(null);
     const [loadingApi, setLoadingApi] = useState(true);
+
+    // Scroll-following floating mini-player state
+    const [scrolledPast, setScrolledPast] = useState(false);
+    const [pinnedFloat, setPinnedFloat] = useState(false);
+    const [dismissedWhileScrolled, setDismissedWhileScrolled] = useState(false);
+    const [reservedHeight, setReservedHeight] = useState<number | undefined>(undefined);
+    const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
+    const [isDragging, setIsDragging] = useState(false);
+
+    const isFloating = pinnedFloat || (scrolledPast && !dismissedWhileScrolled);
 
     useImperativeHandle(ref, () => ({
       play: () => {
@@ -132,7 +159,6 @@ export const YouTubeSyncPlayer = forwardRef<YouTubeSyncHandle, YouTubeSyncPlayer
       },
       setRate: (rate: number) => {
         if (readyRef.current) {
-          // YouTube supports rates in [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]
           const nearest = Math.max(0.25, Math.min(2, rate));
           playerRef.current?.setPlaybackRate(nearest);
         }
@@ -143,6 +169,57 @@ export const YouTubeSyncPlayer = forwardRef<YouTubeSyncHandle, YouTubeSyncPlayer
       },
     }));
 
+    // Track scroll position to auto-float the YouTube card without reloading the iframe
+    useEffect(() => {
+      const checkScroll = () => {
+        const anchor = anchorRef.current;
+        if (!anchor) return;
+        const rect = anchor.getBoundingClientRect();
+        const past = rect.bottom < 76;
+        setScrolledPast((prev) => {
+          if (prev !== past) {
+            if (!past) {
+              setDismissedWhileScrolled(false);
+            }
+            return past;
+          }
+          return prev;
+        });
+      };
+
+      const clampDragIntoViewport = () => {
+        setDragPos((prev) => {
+          if (!prev || !cardRef.current) return prev;
+          const r = cardRef.current.getBoundingClientRect();
+          const maxX = Math.max(8, window.innerWidth - r.width - 8);
+          const maxY = Math.max(8, window.innerHeight - r.height - 8);
+          return {
+            x: Math.max(8, Math.min(maxX, prev.x)),
+            y: Math.max(8, Math.min(maxY, prev.y)),
+          };
+        });
+      };
+
+      checkScroll();
+      window.addEventListener('scroll', checkScroll, { passive: true });
+      window.addEventListener('resize', checkScroll, { passive: true });
+      window.addEventListener('resize', clampDragIntoViewport, { passive: true });
+      return () => {
+        window.removeEventListener('scroll', checkScroll);
+        window.removeEventListener('resize', checkScroll);
+        window.removeEventListener('resize', clampDragIntoViewport);
+      };
+    }, []);
+
+    // Reserve inline slot height before floating so page scroll never jumps
+    useEffect(() => {
+      if (!isFloating && cardRef.current) {
+        const h = cardRef.current.offsetHeight;
+        if (h > 0) setReservedHeight(h);
+      }
+    }, [isFloating, expanded, embedErr]);
+
+    // Mount YouTube IFrame API player once per video ID
     useEffect(() => {
       let cancelled = false;
       setEmbedErr(null);
@@ -160,7 +237,6 @@ export const YouTubeSyncPlayer = forwardRef<YouTubeSyncHandle, YouTubeSyncPlayer
             }
             playerRef.current = null;
           }
-          // Create fresh target div inside container so YT.Player replaces it safely
           mountRef.current.innerHTML = '';
           const inner = document.createElement('div');
           mountRef.current.appendChild(inner);
@@ -188,8 +264,7 @@ export const YouTubeSyncPlayer = forwardRef<YouTubeSyncHandle, YouTubeSyncPlayer
               },
               onStateChange: (e) => {
                 if (cancelled) return;
-                const playing = e.data === 1;
-                onPlayingChange(playing);
+                onPlayingChange(e.data === 1);
               },
               onError: (e) => {
                 if (cancelled) return;
@@ -247,99 +322,246 @@ export const YouTubeSyncPlayer = forwardRef<YouTubeSyncHandle, YouTubeSyncPlayer
       return () => window.clearInterval(id);
     }, [onTime]);
 
+    // Drag handlers for floating mini-player header
+    const handleDragStart = (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (!isFloating || !cardRef.current) return;
+      if ((e.target as HTMLElement).closest('button, a')) return;
+      const rect = cardRef.current.getBoundingClientRect();
+      dragOffsetRef.current = {
+        dx: e.clientX - rect.left,
+        dy: e.clientY - rect.top,
+      };
+      setDragPos({ x: rect.left, y: rect.top });
+      setIsDragging(true);
+      e.currentTarget.setPointerCapture(e.pointerId);
+    };
+
+    const handleDragMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (!isDragging || !cardRef.current) return;
+      const rect = cardRef.current.getBoundingClientRect();
+      const maxX = Math.max(8, window.innerWidth - rect.width - 8);
+      const maxY = Math.max(8, window.innerHeight - rect.height - 8);
+      const x = Math.max(8, Math.min(maxX, e.clientX - dragOffsetRef.current.dx));
+      const y = Math.max(8, Math.min(maxY, e.clientY - dragOffsetRef.current.dy));
+      setDragPos({ x, y });
+    };
+
+    const handleDragEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (!isDragging) return;
+      setIsDragging(false);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore if already released
+      }
+    };
+
+    const floatingStyle: CSSProperties | undefined =
+      isFloating && dragPos
+        ? {
+            left: dragPos.x,
+            top: dragPos.y,
+            right: 'auto',
+            bottom: 'auto',
+          }
+        : undefined;
+
+    const handleDismissFloat = () => {
+      setPinnedFloat(false);
+      if (scrolledPast) setDismissedWhileScrolled(true);
+    };
+
     return (
-      <div className="yt-sync-card">
+      <>
         <div
-          className={`yt-frame-box${expanded ? ' expanded' : ''}`}
-          aria-label={`Bản gốc YouTube: ${title}`}
+          ref={anchorRef}
+          className="yt-slot-anchor"
+          style={isFloating && reservedHeight ? { minHeight: reservedHeight } : undefined}
         >
-          <div ref={mountRef} style={{ width: '100%', height: '100%' }} />
-        </div>
-
-        <div className="yt-sync-meta">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <span className="badge badge-green">● Âm thanh gốc YouTube</span>
-            {loadingApi && embedErr === null && (
-              <span style={{ fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
-                Đang tải trình phát bản gốc…
-              </span>
-            )}
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setExpanded((x) => !x)}
-            >
-              {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-              {expanded ? 'Thu gọn video' : 'Mở rộng video'}
-            </button>
-            {youtubeUrl && (
-              <a
-                href={youtubeUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn btn-sm"
+          <div
+            ref={cardRef}
+            className={`yt-sync-card${isFloating ? ' is-floating' : ''}${
+              isFloating && expanded ? ' is-expanded' : ''
+            }${isDragging ? ' is-dragging' : ''}`}
+            style={floatingStyle}
+          >
+            {isFloating && (
+              <div
+                className="yt-floating-header"
+                onPointerDown={handleDragStart}
+                onPointerMove={handleDragMove}
+                onPointerUp={handleDragEnd}
+                onPointerCancel={handleDragEnd}
+                title="Kéo để di chuyển video YouTube"
               >
-                Mở YouTube <ExternalLink size={13} />
-              </a>
+                <div className="yt-floating-title">
+                  <GripHorizontal size={15} />
+                  <span>{title}</span>
+                </div>
+                <div className="yt-floating-actions">
+                  {dragPos && (
+                    <button
+                      type="button"
+                      className="yt-icon-btn"
+                      onClick={() => setDragPos(null)}
+                      title="Đưa về góc dưới bên phải"
+                      aria-label="Đưa về góc dưới bên phải"
+                    >
+                      <CornerDownRight size={13} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`yt-icon-btn${pinnedFloat ? ' active' : ''}`}
+                    onClick={() => setPinnedFloat((p) => !p)}
+                    title={pinnedFloat ? 'Bỏ ghim nổi' : 'Ghim nổi cố định'}
+                    aria-label={pinnedFloat ? 'Bỏ ghim nổi' : 'Ghim nổi cố định'}
+                  >
+                    {pinnedFloat ? <PinOff size={13} /> : <Pin size={13} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="yt-icon-btn"
+                    onClick={() => setExpanded((x) => !x)}
+                    title={expanded ? 'Thu gọn video' : 'Mở rộng video'}
+                    aria-label={expanded ? 'Thu gọn video' : 'Mở rộng video'}
+                  >
+                    {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="yt-icon-btn"
+                    onClick={handleDismissFloat}
+                    title="Thu về đầu trang"
+                    aria-label="Thu về đầu trang"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              </div>
             )}
-          </div>
 
-          <div className="yt-offset-row">
-            <span style={{ fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
-              Đồng bộ ô 1 (Offset): <strong>{beatOffsetSec.toFixed(1)}s</strong>
-            </span>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => onBeatOffsetChange(Math.round((beatOffsetSec - 0.2) * 10) / 10)}
+            <div
+              className={`yt-frame-box${expanded ? ' expanded' : ''}`}
+              aria-label={`Bản gốc YouTube: ${title}`}
             >
-              −0.2s
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => onBeatOffsetChange(Math.round((beatOffsetSec + 0.2) * 10) / 10)}
-            >
-              +0.2s
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                const nowSec = readyRef.current ? playerRef.current?.getCurrentTime?.() || 0 : 0;
-                onBeatOffsetChange(Math.round(nowSec * 10) / 10);
-              }}
-            >
-              Đặt ô 1 tại vị trí đang phát
-            </button>
-            {beatOffsetSec !== 0 && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => onBeatOffsetChange(0)}
-                aria-label="Đặt lại offset về 0 giây"
-              >
-                <RotateCcw size={13} />
-              </button>
-            )}
-          </div>
-
-          {embedErr !== null && (
-            <div className="alert-error" style={{ marginTop: 6, marginBottom: 0 }}>
-              Video gốc tạm không nhúng được trong trình duyệt này (mã {embedErr}). Bạn có thể{' '}
-              <button
-                type="button"
-                className="btn btn-sm btn-teal"
-                style={{ marginLeft: 4 }}
-                onClick={onSwitchToTabAudio}
-              >
-                Chuyển sang Tiếng đàn Tab
-              </button>{' '}
-              hoặc mở trực tiếp trên YouTube.
+              <div ref={mountRef} style={{ width: '100%', height: '100%' }} />
             </div>
-          )}
+
+            <div className="yt-sync-meta">
+              {!isFloating && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span className="badge badge-green">● Âm thanh gốc YouTube</span>
+                  {loadingApi && embedErr === null && (
+                    <span style={{ fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
+                      Đang tải trình phát bản gốc…
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className={`btn btn-sm${pinnedFloat ? ' btn-teal' : ''}`}
+                    onClick={() => {
+                      setDismissedWhileScrolled(false);
+                      setPinnedFloat((p) => !p);
+                    }}
+                  >
+                    {pinnedFloat ? <PinOff size={13} /> : <Pin size={13} />}
+                    {pinnedFloat ? 'Bỏ ghim nổi' : 'Ghim nổi'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setExpanded((x) => !x)}
+                  >
+                    {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                    {expanded ? 'Thu gọn video' : 'Mở rộng video'}
+                  </button>
+                  {youtubeUrl && (
+                    <a
+                      href={youtubeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-sm"
+                    >
+                      Mở YouTube <ExternalLink size={13} />
+                    </a>
+                  )}
+                </div>
+              )}
+
+              <div className="yt-offset-row">
+                <span style={{ fontSize: isFloating ? '0.76rem' : '0.82rem', color: 'var(--ink-muted)' }}>
+                  {isFloating ? 'Offset:' : 'Đồng bộ ô 1 (Offset):'}{' '}
+                  <strong>{beatOffsetSec.toFixed(1)}s</strong>
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={isFloating ? { padding: '3px 7px', fontSize: '0.76rem' } : undefined}
+                  onClick={() => onBeatOffsetChange(Math.round((beatOffsetSec - 0.2) * 10) / 10)}
+                >
+                  −0.2s
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={isFloating ? { padding: '3px 7px', fontSize: '0.76rem' } : undefined}
+                  onClick={() => onBeatOffsetChange(Math.round((beatOffsetSec + 0.2) * 10) / 10)}
+                >
+                  +0.2s
+                </button>
+                {!isFloating && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      const nowSec = readyRef.current ? playerRef.current?.getCurrentTime?.() || 0 : 0;
+                      onBeatOffsetChange(Math.round(nowSec * 10) / 10);
+                    }}
+                  >
+                    Đặt ô 1 tại vị trí đang phát
+                  </button>
+                )}
+                {beatOffsetSec !== 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={isFloating ? { padding: '3px 6px' } : undefined}
+                    onClick={() => onBeatOffsetChange(0)}
+                    aria-label="Đặt lại offset về 0 giây"
+                  >
+                    <RotateCcw size={12} />
+                  </button>
+                )}
+              </div>
+
+              {embedErr !== null && (
+                <div className="alert-error" style={{ marginTop: 4, marginBottom: 0 }}>
+                  Video gốc tạm không nhúng được (mã {embedErr}).{' '}
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-teal"
+                    style={{ marginLeft: 4 }}
+                    onClick={onSwitchToTabAudio}
+                  >
+                    Chuyển sang Tiếng đàn Tab
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
-      </div>
+
+        {scrolledPast && dismissedWhileScrolled && !pinnedFloat && (
+          <button
+            type="button"
+            className="btn btn-teal yt-reopen-pill"
+            onClick={() => setDismissedWhileScrolled(false)}
+          >
+            <Play size={14} /> Hiện video YouTube nổi
+          </button>
+        )}
+      </>
     );
   }
 );
